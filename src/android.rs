@@ -11,7 +11,10 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
-use crate::ui::{button, card, column, spotlight, BG, CYAN, EDGE, MUTED, PANEL};
+use crate::ui::{
+    button, card, column, gradient, overlay_indicator, spotlight, BG, CYAN, EDGE, MUTED, PANEL,
+    TEXT,
+};
 
 pub(crate) fn request(token: &str, action: Action) -> Result<String, String> {
     if !valid_token(token) {
@@ -95,8 +98,10 @@ impl Nator {
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = BG;
         visuals.window_fill = PANEL;
-        visuals.override_text_color = Some(Color32::from_rgb(241, 247, 251));
-        visuals.selection.bg_fill = Color32::from_rgb(26, 80, 99);
+        visuals.override_text_color = Some(TEXT);
+        visuals.extreme_bg_color = Color32::from_rgb(18, 20, 22);
+        visuals.window_stroke = egui::Stroke::new(1.0, EDGE);
+        visuals.selection.bg_fill = Color32::from_rgb(34, 62, 71);
         for widget in [
             &mut visuals.widgets.inactive,
             &mut visuals.widgets.hovered,
@@ -107,13 +112,19 @@ impl Nator {
             widget.bg_stroke = egui::Stroke::new(1.0, EDGE);
             widget.corner_radius = egui::CornerRadius::same(13);
         }
-        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(38, 58, 68);
+        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(49, 54, 59);
         visuals.widgets.active.bg_stroke.color = CYAN;
         ctx.set_visuals(visuals);
         ctx.style_mut(|style| {
-            style.spacing.item_spacing = egui::vec2(9.0, 9.0);
+            style.spacing.item_spacing = egui::vec2(8.0, 9.0);
             style.spacing.button_padding = egui::vec2(13.0, 10.0);
             style.spacing.interact_size.y = 44.0;
+            style
+                .text_styles
+                .insert(egui::TextStyle::Body, egui::FontId::proportional(15.0));
+            style
+                .text_styles
+                .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
         });
         let brand = image::load_from_memory(include_bytes!("../res/drawable/nator_icon.png"))
             .ok()
@@ -322,11 +333,19 @@ impl Nator {
 
     fn home(&mut self, ui: &mut egui::Ui) {
         spotlight(ui, "Central de jogos", |ui| {
+            if let Some(brand) = &self.brand {
+                let side = ui.available_width().min(96.0);
+                ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Image::new((brand.id(), egui::Vec2::splat(side))).corner_radius(22),
+                    );
+                });
+            }
             ui.label(
                 RichText::new(self.game_name())
-                    .size(25.0)
+                    .size(27.0)
                     .strong()
-                    .color(CYAN),
+                    .color(TEXT),
             );
             ui.add_space(4.0);
             if button(ui, "▶  Abrir jogo", self.task.is_none(), true).clicked() {
@@ -398,6 +417,7 @@ impl Nator {
 
     fn monitor(&mut self, ui: &mut egui::Ui) {
         spotlight(ui, "FPS no jogo", |ui| {
+            overlay_indicator(ui, self.overlay.is_some());
             ui.label(RichText::new("Estimativa de quadros apresentados pela camada do jogo. A disponibilidade depende da ROM.").color(MUTED));
             ui.label(RichText::new(self.game_name()).strong().color(CYAN));
             let label = if self.overlay.is_some() {
@@ -591,12 +611,12 @@ fn safe_insets(app: &AndroidApp, pixels_per_point: f32) -> egui::Margin {
 impl Nator {
     fn header(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if let Some(brand) = &self.brand {
-                ui.add(egui::Image::new((brand.id(), egui::vec2(48.0, 48.0))).corner_radius(12));
+            if let Some(brand) = self.brand.as_ref().filter(|_| self.tab != Tab::Home) {
+                ui.add(egui::Image::new((brand.id(), egui::vec2(44.0, 44.0))).corner_radius(14));
             }
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new("NATOR PERFORMANCE").size(19.0).strong());
+                ui.label(RichText::new("NATOR PERFORMANCE").size(18.0).strong());
                 let (status, color) = match self.model.as_deref() {
                     Some(model) => (model, CYAN),
                     None => ("ADB desconectado", MUTED),
@@ -616,38 +636,111 @@ impl Nator {
     }
 
     fn navigation(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let width = (ui.available_width() - 12.0).max(4.0) / 4.0;
-        ui.horizontal(|ui| {
-            for (tab, label, icon) in [
-                (Tab::Home, "Início", "⌂"),
-                (Tab::Turbo, "Turbo", "↗"),
-                (Tab::Monitor, "Monitor", "∿"),
-                (Tab::More, "Mais", "⋯"),
-            ] {
-                let selected = self.tab == tab;
-                let color = if selected { CYAN } else { MUTED };
-                let text = RichText::new(format!("{icon}\n{label}"))
-                    .size(12.0)
-                    .color(color);
-                let control = egui::Button::new(text)
-                    .fill(if selected {
-                        Color32::from_rgb(24, 64, 77)
-                    } else {
-                        BG
-                    })
-                    .stroke(if selected {
-                        egui::Stroke::new(1.0, Color32::from_rgb(54, 105, 122))
-                    } else {
-                        egui::Stroke::NONE
-                    })
-                    .corner_radius(14)
-                    .wrap();
-                if ui.add_sized([width, 48.0], control).clicked() {
-                    self.tab = tab;
+        let painter = ui.painter().clone();
+        let shadow = painter.add(egui::Shape::Noop);
+        let base = painter.add(egui::Shape::Noop);
+        let dock = egui::Frame::new().inner_margin(4).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().button_padding.x = 1.0;
+            let width = (ui.available_width() - 6.0).max(4.0) / 4.0;
+            ui.horizontal(|ui| {
+                for (tab, label) in [
+                    (Tab::Home, "Início"),
+                    (Tab::Turbo, "Turbo"),
+                    (Tab::Monitor, "Monitor"),
+                    (Tab::More, "Mais"),
+                ] {
+                    let selected = self.tab == tab;
+                    let color = if selected { CYAN } else { MUTED };
+                    let text = RichText::new(format!("\n{label}")).size(11.0).color(color);
+                    let control = egui::Button::new(text)
+                        .fill(if selected {
+                            Color32::from_rgb(42, 56, 62)
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .stroke(egui::Stroke::NONE)
+                        .corner_radius(19)
+                        .wrap();
+                    let response = ui.add_sized([width, 48.0], control);
+                    draw_tab_icon(
+                        ui.painter(),
+                        tab,
+                        egui::pos2(response.rect.center().x, response.rect.top() + 14.0),
+                        color,
+                    );
+                    if response.clicked() {
+                        self.tab = tab;
+                    }
                 }
-            }
+            });
         });
+        let rect = dock.response.rect;
+        painter.set(
+            shadow,
+            egui::Shadow {
+                offset: [0, 3],
+                blur: 14,
+                spread: 1,
+                color: Color32::from_black_alpha(140),
+            }
+            .as_shape(rect, 24),
+        );
+        painter.set(
+            base,
+            gradient(
+                rect,
+                24.0,
+                Color32::from_rgba_unmultiplied(52, 57, 61, 235),
+                Color32::from_rgb(22, 24, 27),
+            ),
+        );
+    }
+}
+
+fn draw_tab_icon(painter: &egui::Painter, tab: Tab, center: egui::Pos2, color: Color32) {
+    let line = |points: &[(f32, f32)]| {
+        painter.add(egui::Shape::line(
+            points
+                .iter()
+                .map(|&(x, y)| center + egui::vec2(x, y))
+                .collect(),
+            egui::Stroke::new(1.5, color),
+        ));
+    };
+    match tab {
+        Tab::Home => line(&[
+            (-7.0, -1.0),
+            (0.0, -7.0),
+            (7.0, -1.0),
+            (5.0, -1.0),
+            (5.0, 6.0),
+            (-5.0, 6.0),
+            (-5.0, -1.0),
+            (-7.0, -1.0),
+        ]),
+        Tab::Turbo => line(&[
+            (2.0, -8.0),
+            (-5.0, 1.0),
+            (-0.8, 1.0),
+            (-2.0, 8.0),
+            (5.0, -1.0),
+            (0.8, -1.0),
+            (2.0, -8.0),
+        ]),
+        Tab::Monitor => line(&[
+            (-8.0, 0.0),
+            (-5.0, 0.0),
+            (-2.5, -5.0),
+            (0.5, 5.0),
+            (3.5, -1.0),
+            (8.0, -1.0),
+        ]),
+        Tab::More => {
+            for x in [-5.0, 0.0, 5.0] {
+                painter.circle_filled(center + egui::vec2(x, 0.0), 1.25, color);
+            }
+        }
     }
 }
 
@@ -688,20 +781,14 @@ impl eframe::App for Nator {
             .frame(frame(0, 0))
             .show(ctx, |ui| {
                 let rect = ui.max_rect().expand(f32::from(margin));
-                let mut mesh = egui::Mesh::default();
-                mesh.colored_vertex(rect.left_top(), Color32::from_rgb(22, 31, 43));
-                mesh.colored_vertex(rect.right_top(), Color32::from_rgb(16, 47, 59));
-                mesh.colored_vertex(rect.right_bottom(), BG);
-                mesh.colored_vertex(rect.left_bottom(), BG);
-                mesh.add_triangle(0, 1, 2);
-                mesh.add_triangle(0, 2, 3);
-                ui.painter().add(egui::Shape::mesh(mesh));
+                ui.painter()
+                    .add(gradient(rect, 0.0, Color32::from_rgb(38, 40, 43), BG));
                 column(ui, 600.0, |ui| {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .id_salt(self.tab as u8)
                         .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 11.0;
+                            ui.spacing_mut().item_spacing.y = 14.0;
                             ui.add_space(10.0);
                             if !self.report.is_empty() {
                                 egui::CollapsingHeader::new("Retorno do Android")
