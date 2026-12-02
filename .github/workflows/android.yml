@@ -1,0 +1,40 @@
+name: Android APK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ANDROID_NDK_HOME: /usr/local/lib/android/sdk/ndk/27.2.12479018
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Android SDK and Rust
+        run: |
+          sdkmanager "platforms;android-34" "build-tools;35.0.0" "ndk;27.2.12479018"
+          rustup target add aarch64-linux-android
+          cargo install cargo-apk --version 0.9.1 --locked
+      - name: Test the ADB bridge
+        run: cargo test --locked --all-targets
+      - name: Build APK and verify signature
+        run: |
+          cargo apk build --locked --lib
+          apk="$(find target/debug/apk -maxdepth 1 -name '*.apk' -print -quit)"
+          test -n "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
+          mkdir dist
+          cp "$apk" dist/NATOR-PERFORMANCE-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NATOR-PERFORMANCE-Android
+          path: dist/NATOR-PERFORMANCE-debug.apk
+          if-no-files-found: error
