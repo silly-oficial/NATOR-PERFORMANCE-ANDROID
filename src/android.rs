@@ -11,11 +11,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
-const BG: Color32 = Color32::from_rgb(15, 18, 22);
-const PANEL: Color32 = Color32::from_rgb(34, 39, 46);
-const EDGE: Color32 = Color32::from_rgb(65, 77, 86);
-const CYAN: Color32 = Color32::from_rgb(114, 223, 244);
-const MUTED: Color32 = Color32::from_rgb(170, 183, 194);
+use crate::ui::{button, card, column, spotlight, BG, CYAN, EDGE, MUTED, PANEL};
 
 pub(crate) fn request(token: &str, action: Action) -> Result<String, String> {
     if !valid_token(token) {
@@ -119,10 +115,10 @@ impl Nator {
             style.spacing.button_padding = egui::vec2(13.0, 10.0);
             style.spacing.interact_size.y = 44.0;
         });
-        let brand = image::load_from_memory(include_bytes!("../assets/brand.webp"))
+        let brand = image::load_from_memory(include_bytes!("../res/drawable/nator_icon.png"))
             .ok()
             .map(|sheet| {
-                let image = sheet.crop_imm(2, 2, 189, 188).into_rgba8();
+                let image = sheet.into_rgba8();
                 let size = [image.width() as usize, image.height() as usize];
                 ctx.load_texture(
                     "nator",
@@ -277,49 +273,37 @@ impl Nator {
         }
     }
 
-    fn card(ui: &mut egui::Ui, title: &str, contents: impl FnOnce(&mut egui::Ui)) {
-        egui::Frame::new()
-            .fill(PANEL.gamma_multiply(0.94))
-            .stroke(egui::Stroke::new(1.0, EDGE.gamma_multiply(0.75)))
-            .corner_radius(24)
-            .inner_margin(18)
-            .shadow(egui::Shadow {
-                offset: [0, 7],
-                blur: 16,
-                spread: 0,
-                color: Color32::from_black_alpha(105),
-            })
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(RichText::new(title).strong().size(18.0));
-                contents(ui);
-            });
-    }
-
     fn action(&mut self, ui: &mut egui::Ui, label: &str, action: Action) {
-        if ui
-            .add_enabled(self.task.is_none(), egui::Button::new(label).wrap())
-            .clicked()
-        {
+        if button(ui, label, self.task.is_none(), false).clicked() {
             self.submit(ui.ctx(), action);
         }
     }
 
+    fn game_name(&self) -> &str {
+        if self.game == MINECRAFT {
+            "Minecraft"
+        } else {
+            &self.game
+        }
+    }
+
     fn game_picker(&mut self, ui: &mut egui::Ui) {
-        Self::card(ui, "Seu jogo", |ui| {
+        card(ui, "Seu jogo", |ui| {
             let mut game = self.game.clone();
             egui::ComboBox::from_id_salt("games")
-                .width(ui.available_width().min(330.0))
-                .selected_text(if game == MINECRAFT {
-                    "Minecraft"
-                } else {
-                    &game
-                })
+                .width((ui.available_width() - 26.0).max(24.0))
+                .truncate()
+                .selected_text(self.game_name())
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut game, MINECRAFT.to_owned(), "Minecraft");
                     for package in &self.games {
                         if package != MINECRAFT {
-                            ui.selectable_value(&mut game, package.clone(), package);
+                            if ui
+                                .add(egui::Button::new(package).selected(game == *package).wrap())
+                                .clicked()
+                            {
+                                game = package.clone();
+                            }
                         }
                     }
                 });
@@ -337,54 +321,43 @@ impl Nator {
     }
 
     fn home(&mut self, ui: &mut egui::Ui) {
-        Self::card(ui, "Central de jogos", |ui| {
-            if let Some(brand) = &self.brand {
-                let side = ui.available_width().min(156.0);
-                ui.vertical_centered(|ui| {
-                    ui.add(
-                        egui::Image::new((brand.id(), egui::vec2(side, side))).corner_radius(22),
-                    );
-                });
-            }
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("▶  Abrir jogo").color(BG).strong())
-                        .fill(CYAN)
-                        .min_size(egui::vec2(ui.available_width(), 46.0)),
-                )
-                .clicked()
-            {
+        spotlight(ui, "Central de jogos", |ui| {
+            ui.label(
+                RichText::new(self.game_name())
+                    .size(25.0)
+                    .strong()
+                    .color(CYAN),
+            );
+            ui.add_space(4.0);
+            if button(ui, "▶  Abrir jogo", self.task.is_none(), true).clicked() {
                 self.submit(ui.ctx(), Action::Launch(self.game.clone()));
             }
         });
         self.game_picker(ui);
-        Self::card(ui, "Atalhos", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Perfis de jogo").clicked() {
-                    self.tab = Tab::Turbo;
-                }
-                if ui.button("FPS na tela").clicked() {
-                    self.tab = Tab::Monitor;
-                }
-            });
+        card(ui, "Atalhos", |ui| {
+            if button(ui, "Perfis de jogo", true, false).clicked() {
+                self.tab = Tab::Turbo;
+            }
+            if button(ui, "FPS na tela", true, false).clicked() {
+                self.tab = Tab::Monitor;
+            }
         });
     }
 
     fn turbo(&mut self, ui: &mut egui::Ui) {
         self.game_picker(ui);
-        Self::card(ui, "Perfil do Android", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (label, mode) in [
-                    ("Normal", Mode::Standard),
-                    ("Potente", Mode::Performance),
-                    ("Economia", Mode::Battery),
-                ] {
-                    self.action(ui, label, Action::Mode(self.game.clone(), mode));
-                }
-            });
+        card(ui, "Perfil do Android", |ui| {
+            for (label, mode) in [
+                ("Normal", Mode::Standard),
+                ("Potente", Mode::Performance),
+                ("Economia", Mode::Battery),
+            ] {
+                self.action(ui, label, Action::Mode(self.game.clone(), mode));
+            }
         });
-        Self::card(ui, "Gráficos", |ui| {
-            ui.label(RichText::new("Resolução interna e limite solicitado ao Android. Reinicie o jogo após aplicar.").color(MUTED));
+        card(ui, "Gráficos", |ui| {
+            ui.label(RichText::new("Reabra o jogo após aplicar os ajustes.").color(MUTED));
+            ui.label(RichText::new("Resolução interna").strong());
             ui.horizontal_wrapped(|ui| {
                 for (label, scale) in [
                     ("Original", Scale::Original),
@@ -395,6 +368,7 @@ impl Nator {
                     ui.selectable_value(&mut self.scale, scale, label);
                 }
             });
+            ui.label(RichText::new("Limite de FPS").strong());
             ui.horizontal_wrapped(|ui| {
                 for (label, fps) in [
                     ("Padrão", FrameLimit::Default),
@@ -407,51 +381,46 @@ impl Nator {
                     ui.selectable_value(&mut self.fps, fps, label);
                 }
             });
-            ui.horizontal_wrapped(|ui| {
-                self.action(
-                    ui,
-                    "Aplicar perfil",
+            if button(ui, "Aplicar perfil", self.task.is_none(), true).clicked() {
+                self.submit(
+                    ui.ctx(),
                     Action::Custom(self.game.clone(), self.scale, self.fps),
                 );
-                self.action(ui, "Reabrir jogo", Action::Restart(self.game.clone()));
-                self.action(ui, "Restaurar jogo", Action::Reset(self.game.clone()));
-            });
+            }
+            self.action(ui, "Reabrir jogo", Action::Restart(self.game.clone()));
+            self.action(ui, "Restaurar jogo", Action::Reset(self.game.clone()));
         });
-        Self::card(ui, "Tela", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                self.action(ui, "Solicitar 120 Hz", Action::Refresh(true));
-                self.action(ui, "Restaurar taxa", Action::Refresh(false));
-            });
+        card(ui, "Tela", |ui| {
+            self.action(ui, "Solicitar 120 Hz", Action::Refresh(true));
+            self.action(ui, "Restaurar taxa", Action::Refresh(false));
         });
     }
 
     fn monitor(&mut self, ui: &mut egui::Ui) {
-        Self::card(ui, "FPS no jogo", |ui| {
+        spotlight(ui, "FPS no jogo", |ui| {
             ui.label(RichText::new("Estimativa de quadros apresentados pela camada do jogo. A disponibilidade depende da ROM.").color(MUTED));
-            ui.label(format!("Jogo: {}", self.game));
+            ui.label(RichText::new(self.game_name()).strong().color(CYAN));
             let label = if self.overlay.is_some() {
                 "Desligar contador"
             } else {
                 "Ligar contador no canto"
             };
-            if ui.button(label).clicked() {
+            if button(ui, label, true, true).clicked() {
                 self.toggle_overlay(ui.ctx());
             }
         });
-        Self::card(ui, "Diagnóstico", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                self.action(ui, "Temperatura da bateria", Action::Temperature);
-                self.action(
-                    ui,
-                    "Configuração do jogo",
-                    Action::Diagnose(self.game.clone()),
-                );
-            });
+        card(ui, "Diagnóstico", |ui| {
+            self.action(ui, "Temperatura da bateria", Action::Temperature);
+            self.action(
+                ui,
+                "Configuração do jogo",
+                Action::Diagnose(self.game.clone()),
+            );
         });
     }
 
     fn more(&mut self, ui: &mut egui::Ui) {
-        Self::card(ui, "Conexão ADB", |ui| {
+        card(ui, "Conexão ADB", |ui| {
             ui.label(
                 RichText::new(
                     "Execute nator-adb no computador conectado e cole o código da sessão.",
@@ -462,57 +431,221 @@ impl Nator {
                 [ui.available_width(), 44.0],
                 egui::TextEdit::singleline(&mut self.token)
                     .password(true)
+                    .desired_width(ui.available_width())
                     .hint_text("Código da sessão"),
             );
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Colar código").clicked() {
-                    match self.clipboard() {
-                        Ok(code) if valid_token(code.trim()) => {
-                            self.token = code.trim().to_ascii_lowercase();
-                            self.model = None;
-                        }
-                        _ => {
-                            self.report =
-                                "A área de transferência não contém um código válido.".into()
-                        }
+            if button(ui, "Colar código", true, false).clicked() {
+                match self.clipboard() {
+                    Ok(code) if valid_token(code.trim()) => {
+                        self.token = code.trim().to_ascii_lowercase();
+                        self.model = None;
+                    }
+                    _ => {
+                        self.report = "A área de transferência não contém um código válido.".into()
                     }
                 }
-                self.action(ui, "Testar conexão", Action::Status);
-            });
+            }
+            self.action(ui, "Testar conexão", Action::Status);
         });
-        Self::card(ui, "Preparação do jogo", |ui| {
+        card(ui, "Preparação do jogo", |ui| {
             ui.label(RichText::new("Compila código gerenciado pelo Android. A renderização nativa e os shaders dependem do jogo.").color(MUTED));
-            ui.horizontal_wrapped(|ui| {
-                self.action(
-                    ui,
-                    "Otimizar abertura",
-                    Action::Compile(self.game.clone(), true),
-                );
-                self.action(
-                    ui,
-                    "Restaurar compilação",
-                    Action::Compile(self.game.clone(), false),
-                );
-            });
+            self.action(
+                ui,
+                "Otimizar abertura",
+                Action::Compile(self.game.clone(), true),
+            );
+            self.action(
+                ui,
+                "Restaurar compilação",
+                Action::Compile(self.game.clone(), false),
+            );
         });
-        Self::card(ui, "Sistema", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                self.action(ui, "Animações em 0,5×", Action::Animations(true));
-                self.action(ui, "Restaurar animações", Action::Animations(false));
-            });
+        card(ui, "Sistema", |ui| {
+            self.action(ui, "Animações em 0,5×", Action::Animations(true));
+            self.action(ui, "Restaurar animações", Action::Animations(false));
             if self.confirm_trim {
                 ui.label("Aplicativos em cache podem precisar recarregar ao abrir novamente.");
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Cancelar").clicked() {
+                ui.vertical(|ui| {
+                    if button(ui, "Cancelar", true, false).clicked() {
                         self.confirm_trim = false;
                     }
-                    if ui.button("Confirmar limpeza").clicked() {
+                    if button(ui, "Confirmar limpeza", true, false).clicked() {
                         self.confirm_trim = false;
                         self.submit(ui.ctx(), Action::TrimBackground);
                     }
                 });
-            } else if ui.button("Liberar processos em cache").clicked() {
+            } else if button(ui, "Liberar processos em cache", true, false).clicked() {
                 self.confirm_trim = true;
+            }
+        });
+    }
+}
+
+// The native surface can extend under system bars, unlike a regular Android view.
+fn safe_insets(app: &AndroidApp, pixels_per_point: f32) -> egui::Margin {
+    let Some(surface) = app.native_window() else {
+        return egui::Margin::ZERO;
+    };
+    let content = app.content_rect();
+    let width = surface.width();
+    let height = surface.height();
+    let [mut left, mut right, mut top, mut bottom] = if content.right > content.left
+        && content.bottom > content.top
+        && content.right <= width
+        && content.bottom <= height
+    {
+        [
+            content.left,
+            width - content.right,
+            content.top,
+            height - content.bottom,
+        ]
+    } else {
+        [0; 4]
+    };
+
+    let insets = (|| -> jni::errors::Result<Option<[i32; 4]>> {
+        // NativeActivity retains the VM and activity for the application's lifetime.
+        let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }?;
+        let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+        let mut env = vm.attach_current_thread()?;
+        env.with_local_frame(8, |env| {
+            let window = env
+                .call_method(&activity, "getWindow", "()Landroid/view/Window;", &[])?
+                .l()?;
+            let decor = env
+                .call_method(window, "getDecorView", "()Landroid/view/View;", &[])?
+                .l()?;
+            let decor_width = env.call_method(&decor, "getWidth", "()I", &[])?.i()?;
+            let decor_height = env.call_method(&decor, "getHeight", "()I", &[])?.i()?;
+            if decor_width != width || decor_height != height {
+                // A smaller surface may already exclude the system bars.
+                return Ok(None);
+            }
+            let insets = env
+                .call_method(
+                    decor,
+                    "getRootWindowInsets",
+                    "()Landroid/view/WindowInsets;",
+                    &[],
+                )?
+                .l()?;
+            if insets.is_null() {
+                return Ok(None);
+            }
+            let mut edges = [0; 4];
+            let cutout = env
+                .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?
+                .i()?;
+            if cutout >= 30 {
+                let bars = env
+                    .call_static_method("android/view/WindowInsets$Type", "systemBars", "()I", &[])?
+                    .i()?;
+                let cutout = env
+                    .call_static_method(
+                        "android/view/WindowInsets$Type",
+                        "displayCutout",
+                        "()I",
+                        &[],
+                    )?
+                    .i()?;
+                let safe = env
+                    .call_method(
+                        insets,
+                        "getInsets",
+                        "(I)Landroid/graphics/Insets;",
+                        &[(bars | cutout).into()],
+                    )?
+                    .l()?;
+                for (value, name) in edges.iter_mut().zip(["left", "right", "top", "bottom"]) {
+                    *value = env.get_field(&safe, name, "I")?.i()?;
+                }
+            } else {
+                for (value, getter) in edges.iter_mut().zip([
+                    "getSystemWindowInsetLeft",
+                    "getSystemWindowInsetRight",
+                    "getSystemWindowInsetTop",
+                    "getSystemWindowInsetBottom",
+                ]) {
+                    *value = env.call_method(&insets, getter, "()I", &[])?.i()?;
+                }
+            }
+            Ok(Some(edges))
+        })
+    })();
+    if let Ok(Some([l, r, t, b])) = insets {
+        left = left.max(l);
+        right = right.max(r);
+        top = top.max(t);
+        bottom = bottom.max(b);
+    }
+    let points = |value: i32| (value as f32 / pixels_per_point).ceil().clamp(0.0, 100.0) as i8;
+    egui::Margin {
+        left: points(left),
+        right: points(right),
+        top: points(top),
+        bottom: points(bottom),
+    }
+}
+
+impl Nator {
+    fn header(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if let Some(brand) = &self.brand {
+                ui.add(egui::Image::new((brand.id(), egui::vec2(48.0, 48.0))).corner_radius(12));
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(RichText::new("NATOR PERFORMANCE").size(19.0).strong());
+                let (status, color) = match self.model.as_deref() {
+                    Some(model) => (model, CYAN),
+                    None => ("ADB desconectado", MUTED),
+                };
+                if ui
+                    .add(
+                        egui::Label::new(RichText::new(status).size(12.0).color(color))
+                            .wrap()
+                            .sense(egui::Sense::click()),
+                    )
+                    .clicked()
+                {
+                    self.tab = Tab::More;
+                }
+            });
+        });
+    }
+
+    fn navigation(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let width = (ui.available_width() - 12.0).max(4.0) / 4.0;
+        ui.horizontal(|ui| {
+            for (tab, label, icon) in [
+                (Tab::Home, "Início", "⌂"),
+                (Tab::Turbo, "Turbo", "↗"),
+                (Tab::Monitor, "Monitor", "∿"),
+                (Tab::More, "Mais", "⋯"),
+            ] {
+                let selected = self.tab == tab;
+                let color = if selected { CYAN } else { MUTED };
+                let text = RichText::new(format!("{icon}\n{label}"))
+                    .size(12.0)
+                    .color(color);
+                let control = egui::Button::new(text)
+                    .fill(if selected {
+                        Color32::from_rgb(24, 64, 77)
+                    } else {
+                        BG
+                    })
+                    .stroke(if selected {
+                        egui::Stroke::new(1.0, Color32::from_rgb(54, 105, 122))
+                    } else {
+                        egui::Stroke::NONE
+                    })
+                    .corner_radius(14)
+                    .wrap();
+                if ui.add_sized([width, 48.0], control).clicked() {
+                    self.tab = tab;
+                }
             }
         });
     }
@@ -521,71 +654,71 @@ impl Nator {
 impl eframe::App for Nator {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive();
-        let frame = egui::Frame::new()
-            .fill(BG)
-            .inner_margin(egui::Margin::symmetric(14, 10));
-        egui::TopBottomPanel::bottom("navigation")
-            .frame(frame)
+        let safe = safe_insets(&self.app, ctx.pixels_per_point());
+        let margin = if ctx.screen_rect().width() < 350.0 {
+            10
+        } else {
+            16
+        };
+        let horizontal = egui::Margin {
+            left: margin + safe.left,
+            right: margin + safe.right,
+            top: 0,
+            bottom: 0,
+        };
+        let frame = |top, bottom| {
+            egui::Frame::new().fill(BG).inner_margin(egui::Margin {
+                top,
+                bottom,
+                ..horizontal
+            })
+        };
+
+        egui::TopBottomPanel::top("header")
+            .frame(frame(10 + safe.top, 10))
             .show(ctx, |ui| {
-                let width = (ui.available_width() - 27.0) / 4.0;
-                ui.horizontal(|ui| {
-                    for (tab, title) in [
-                        (Tab::Home, "Início"),
-                        (Tab::Turbo, "Turbo"),
-                        (Tab::Monitor, "Monitor"),
-                        (Tab::More, "Mais"),
-                    ] {
-                        if ui
-                            .add_sized(
-                                [width, 48.0],
-                                egui::Button::new(title).selected(self.tab == tab),
-                            )
-                            .clicked()
-                        {
-                            self.tab = tab;
-                        }
-                    }
+                column(ui, 600.0, |ui| self.header(ui));
+            });
+        egui::TopBottomPanel::bottom("navigation")
+            .frame(frame(7, 7 + safe.bottom))
+            .show(ctx, |ui| {
+                column(ui, 600.0, |ui| self.navigation(ui));
+            });
+        egui::CentralPanel::default()
+            .frame(frame(0, 0))
+            .show(ctx, |ui| {
+                let rect = ui.max_rect().expand(f32::from(margin));
+                let mut mesh = egui::Mesh::default();
+                mesh.colored_vertex(rect.left_top(), Color32::from_rgb(22, 31, 43));
+                mesh.colored_vertex(rect.right_top(), Color32::from_rgb(16, 47, 59));
+                mesh.colored_vertex(rect.right_bottom(), BG);
+                mesh.colored_vertex(rect.left_bottom(), BG);
+                mesh.add_triangle(0, 1, 2);
+                mesh.add_triangle(0, 2, 3);
+                ui.painter().add(egui::Shape::mesh(mesh));
+                column(ui, 600.0, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .id_salt(self.tab as u8)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 11.0;
+                            ui.add_space(10.0);
+                            if !self.report.is_empty() {
+                                egui::CollapsingHeader::new("Retorno do Android")
+                                    .default_open(true)
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new(&self.report).color(MUTED));
+                                    });
+                            }
+                            match self.tab {
+                                Tab::Home => self.home(ui),
+                                Tab::Turbo => self.turbo(ui),
+                                Tab::Monitor => self.monitor(ui),
+                                Tab::More => self.more(ui),
+                            }
+                            ui.add_space(8.0);
+                        });
                 });
             });
-        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-            let top = ui.max_rect();
-            let mut mesh = egui::Mesh::default();
-            mesh.colored_vertex(top.left_top(), Color32::from_rgb(41, 48, 55));
-            mesh.colored_vertex(top.right_top(), Color32::from_rgb(20, 47, 58));
-            mesh.colored_vertex(top.right_bottom(), BG);
-            mesh.colored_vertex(top.left_bottom(), BG);
-            mesh.add_triangle(0, 1, 2);
-            mesh.add_triangle(0, 2, 3);
-            ui.painter().add(egui::Shape::mesh(mesh));
-            ui.vertical_centered(|ui| {
-                ui.set_max_width(620.0);
-                ui.label(RichText::new("NATOR PERFORMANCE").size(23.0).strong());
-                let status = self.model.as_deref().unwrap_or("ADB desconectado");
-                ui.label(RichText::new(status).color(if self.model.is_some() {
-                    CYAN
-                } else {
-                    MUTED
-                }));
-                ui.add_space(8.0);
-                egui::ScrollArea::vertical()
-                    .id_salt(self.tab as u8)
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 12.0;
-                        ui.add_space(4.0);
-                        if !self.report.is_empty() {
-                            Self::card(ui, "Retorno do Android", |ui| {
-                                ui.label(&self.report);
-                            });
-                        }
-                        match self.tab {
-                            Tab::Home => self.home(ui),
-                            Tab::Turbo => self.turbo(ui),
-                            Tab::Monitor => self.monitor(ui),
-                            Tab::More => self.more(ui),
-                        }
-                        ui.add_space(12.0);
-                    });
-            });
-        });
     }
 }

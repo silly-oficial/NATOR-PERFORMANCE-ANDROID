@@ -4,7 +4,7 @@ Aplicativo Android ARM64 (Android 8 ou superior) e ponte ADB escritos em Rust. O
 
 ## Instalação e conexão
 
-1. Baixe o artefato **NATOR-PERFORMANCE-Android** na aba **Actions**, no workflow **Android APK**. Extraia o APK de debug.
+1. Baixe diretamente o arquivo **NATOR-PERFORMANCE-debug.apk** na aba **Actions**, no workflow **Android APK**.
 2. Instale [Android Platform Tools](https://developer.android.com/tools/releases/platform-tools) e [Rust](https://rustup.rs/) no computador.
 3. Ative a depuração USB, conecte o Android e autorize este computador no aparelho. Execute `adb devices` e copie o serial listado com estado `device`.
 4. No diretório do repositório, execute `adb -s SERIAL install -r NATOR-PERFORMANCE-debug.apk`, ajustando o caminho para o APK.

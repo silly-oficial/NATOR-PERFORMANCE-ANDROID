@@ -75,3 +75,6 @@ pub fn valid_token(value: &str) -> bool {
 mod android;
 #[cfg(target_os = "android")]
 mod overlay;
+
+#[cfg(any(target_os = "android", test))]
+mod ui;
