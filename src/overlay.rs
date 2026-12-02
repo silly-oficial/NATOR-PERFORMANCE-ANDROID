@@ -1,6 +1,6 @@
 //! The platform Looper owns the overlay view. A socket pair wakes it when a
 //! new sample arrives, keeping all WindowManager and TextView calls on one thread.
-use crate::{android::request, Action};
+use crate::{android::Connection, Action};
 use android_activity::AndroidApp;
 use eframe::egui;
 use jni::{
@@ -56,7 +56,7 @@ impl Drop for Overlay {
 impl Overlay {
     pub fn start(
         app: &AndroidApp,
-        token: &str,
+        connection: Connection,
         game: &str,
         ctx: egui::Context,
     ) -> Result<Option<Self>, Box<dyn std::error::Error>> {
@@ -106,7 +106,7 @@ impl Overlay {
         let cancelled = Arc::new(AtomicBool::new(false));
         let sample_updates = updates.clone();
         let sample_cancelled = cancelled.clone();
-        let token = token.trim().to_ascii_lowercase();
+        let app = app.clone();
         let game = game.to_owned();
 
         std::thread::spawn(move || {
@@ -119,7 +119,7 @@ impl Overlay {
             let mut previous = None;
             let mut last_changed = Instant::now();
             while !sample_cancelled.load(Ordering::Acquire) {
-                let result = request(&token, Action::Sample(game.clone()));
+                let result = connection.request(&app, Action::Sample(game.clone()));
                 let label = match result {
                     Ok(sample) => match sample.split_once(' ') {
                         Some((timestamp, fps)) => {

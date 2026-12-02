@@ -49,10 +49,7 @@ jobs:
           cargo apk build --locked --lib
           readelf -Wl target/aarch64-linux-android/debug/libnator_performance.so |
             awk '$1 == "LOAD" { count++; if ($NF != "0x4000") bad=1 } END { exit (bad || !count) }'
-          apk=target/debug/apk/NATOR-PERFORMANCE.apk
-          "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner" verify "$apk"
-          mkdir dist
-          cp "$apk" dist/NATOR-PERFORMANCE-debug.apk
+          bash .github/scripts/package-shizuku.sh dist/NATOR-PERFORMANCE-debug.apk
       - uses: actions/upload-artifact@v7
         with:
           archive: false

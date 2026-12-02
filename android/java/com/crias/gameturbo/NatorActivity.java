@@ -1,0 +1,131 @@
+package com.crias.gameturbo;
+
+import android.app.NativeActivity;
+import android.content.ComponentName;
+import android.content.ServiceConnection;
+import android.content.pm.PackageManager;
+import android.os.IBinder;
+import rikka.shizuku.Shizuku;
+
+public final class NatorActivity extends NativeActivity {
+    private static final int REQUEST = 901;
+    private volatile INatorShell shell;
+    private volatile boolean connecting;
+    private volatile boolean denied;
+    private volatile String error = "";
+    private final Shizuku.UserServiceArgs args = new Shizuku.UserServiceArgs(
+            new ComponentName("com.crias.gameturbo", NatorShell.class.getName()))
+            .processNameSuffix("nator_shell").daemon(false).version(1);
+    private final ServiceConnection connection = new ServiceConnection() {
+        @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+            shell = INatorShell.Stub.asInterface(binder);
+            connecting = false;
+        }
+        @Override public void onServiceDisconnected(ComponentName name) {
+            shell = null;
+            connecting = false;
+        }
+    };
+    private final Shizuku.OnRequestPermissionResultListener permission = (id, result) -> {
+        if (id != REQUEST || !connecting) return;
+        if (result == PackageManager.PERMISSION_GRANTED) {
+            bind();
+        } else {
+            denied = true;
+            connecting = false;
+        }
+    };
+    private final Shizuku.OnBinderDeadListener died = () -> {
+        shell = null;
+        connecting = false;
+    };
+
+    @Override protected void onCreate(android.os.Bundle state) {
+        Shizuku.addRequestPermissionResultListener(permission);
+        Shizuku.addBinderDeadListener(died);
+        super.onCreate(state);
+    }
+
+    private void failed(Exception failure) {
+        connecting = false;
+        error = failure.getMessage() == null ? failure.toString() : failure.getMessage();
+    }
+
+    private void bind() {
+        try {
+            Shizuku.bindUserService(args, connection);
+            new android.os.Handler(getMainLooper()).postDelayed(() -> {
+                if (connecting && shell == null) {
+                    connecting = false;
+                    error = "O serviço Shizuku não respondeu. Tente conectar novamente.";
+                }
+            }, 12000);
+        } catch (RuntimeException failure) {
+            failed(failure);
+        }
+    }
+
+    public void connectShizuku() {
+        runOnUiThread(() -> {
+            if (connecting || shizukuState() == 3) return;
+            denied = false;
+            error = "";
+            if (!Shizuku.pingBinder()) return;
+            connecting = true;
+            try {
+                if (Shizuku.getVersion() < 13) {
+                    failed(new IllegalStateException("Atualize o Shizuku para a versão 13 ou superior."));
+                    return;
+                }
+                if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) bind();
+                else Shizuku.requestPermission(REQUEST);
+            } catch (RuntimeException failure) {
+                failed(failure);
+            }
+        });
+    }
+
+    public int shizukuState() {
+        if (!Shizuku.pingBinder()) return 0;
+        INatorShell service = shell;
+        try {
+            if (service != null && service.asBinder().pingBinder()
+                    && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) return 3;
+        } catch (RuntimeException failure) {
+            return 0;
+        }
+        if (connecting) return 2;
+        if (denied) return 4;
+        if (!error.isEmpty()) return 5;
+        return 1;
+    }
+
+    public String shizukuError() {
+        return error;
+    }
+
+    public String[] runShizuku(String[] args) {
+        INatorShell service = shell;
+        if (service == null || shizukuState() != 3) {
+            return new String[]{"1", "Conexão Shizuku encerrada."};
+        }
+        try {
+            return service.execute(args);
+        } catch (Exception failure) {
+            return new String[]{"1", failure.toString()};
+        }
+    }
+
+    @Override protected void onDestroy() {
+        Shizuku.removeRequestPermissionResultListener(permission);
+        Shizuku.removeBinderDeadListener(died);
+        if (shell != null && Shizuku.pingBinder()) {
+            try {
+                Shizuku.unbindUserService(args, connection, true);
+            } catch (RuntimeException ignored) {
+                // The server can stop during activity destruction.
+            }
+        }
+        super.onDestroy();
+    }
+}

@@ -1,6 +1,6 @@
 use crate::{
-    overlay, valid_token, Action, FrameLimit, Mode, Reply, Request, Scale, MAX_RESPONSE, MINECRAFT,
-    PORT,
+    overlay, shizuku, valid_token, Action, FrameLimit, Mode, Reply, Request, Scale, MAX_RESPONSE,
+    MINECRAFT, PORT,
 };
 use android_activity::AndroidApp;
 use eframe::egui::{self, Color32, RichText};
@@ -9,21 +9,21 @@ use jni::JavaVM;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::ui::{
     button, card, column, gradient, overlay_indicator, spotlight, BG, CYAN, EDGE, MUTED, PANEL,
     TEXT,
 };
 
-pub(crate) fn request(token: &str, action: Action) -> Result<String, String> {
+fn pc_request(token: &str, action: Action) -> Result<String, String> {
     if !valid_token(token) {
         return Err("Informe o código de 32 caracteres na aba Mais.".into());
     }
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, PORT));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
         .map_err(|_| "Ponte ADB ausente. Execute nator-adb no computador.".to_owned())?;
-    let timeout = if matches!(action, Action::Sample(_)) {
+    let timeout = if matches!(action, Action::Sample(_) | Action::Status) {
         6
     } else {
         60
@@ -53,6 +53,35 @@ pub(crate) fn request(token: &str, action: Action) -> Result<String, String> {
         .result
 }
 
+#[derive(Clone)]
+pub(crate) enum Connection {
+    Shizuku,
+    Pc(String),
+}
+
+impl Connection {
+    pub(crate) fn request(&self, app: &AndroidApp, action: Action) -> Result<String, String> {
+        match self {
+            Self::Shizuku => shizuku::request(app, action),
+            Self::Pc(token) => pc_request(token, action),
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Shizuku => "Shizuku",
+            Self::Pc(_) => "ADB do computador",
+        }
+    }
+}
+
+struct TaskResult {
+    connection: Connection,
+    action: Action,
+    response: Result<String, String>,
+    silent: bool,
+}
+
 #[no_mangle]
 fn android_main(app: AndroidApp) {
     let options = eframe::NativeOptions {
@@ -80,14 +109,19 @@ struct Nator {
     app: AndroidApp,
     tab: Tab,
     brand: Option<egui::TextureHandle>,
+    controller: Option<egui::TextureHandle>,
     token: String,
+    connection: Option<Connection>,
+    use_pc: bool,
+    shizuku_pending: bool,
+    next_check: Instant,
     model: Option<String>,
     game: String,
     games: Vec<String>,
     scale: Scale,
     fps: FrameLimit,
     report: String,
-    task: Option<Receiver<(Action, Result<String, String>)>>,
+    task: Option<Receiver<TaskResult>>,
     overlay: Option<overlay::Overlay>,
     confirm_trim: bool,
 }
@@ -95,6 +129,7 @@ struct Nator {
 impl Nator {
     fn new(creation: &eframe::CreationContext<'_>, app: AndroidApp) -> Self {
         let ctx = &creation.egui_ctx;
+        crate::ui::install_fonts(ctx);
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = BG;
         visuals.window_fill = PANEL;
@@ -126,17 +161,19 @@ impl Nator {
                 .text_styles
                 .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
         });
-        let brand = image::load_from_memory(include_bytes!("../res/drawable/nator_icon.png"))
-            .ok()
-            .map(|sheet| {
-                let image = sheet.into_rgba8();
+        let texture = |name, pixels| {
+            image::load_from_memory(pixels).ok().map(|image| {
+                let image = image.into_rgba8();
                 let size = [image.width() as usize, image.height() as usize];
                 ctx.load_texture(
-                    "nator",
+                    name,
                     egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
                     Default::default(),
                 )
-            });
+            })
+        };
+        let brand = texture("nator", include_bytes!("../res/drawable/nator_icon.png"));
+        let controller = texture("controller", include_bytes!("../assets/controller.jpg"));
         let game = app
             .internal_data_path()
             .and_then(|path| std::fs::read_to_string(path.join("game")).ok())
@@ -146,7 +183,12 @@ impl Nator {
             app,
             tab: Tab::Home,
             brand,
+            controller,
             token: String::new(),
+            connection: None,
+            use_pc: false,
+            shizuku_pending: false,
+            next_check: Instant::now(),
             model: None,
             game,
             games: Vec::new(),
@@ -160,51 +202,79 @@ impl Nator {
     }
 
     fn submit(&mut self, ctx: &egui::Context, action: Action) {
-        if self.task.is_some() {
-            return;
+        if let Some(connection) = self.connection.clone() {
+            self.send(ctx, connection, action, false);
         }
-        let token = self.token.trim().to_ascii_lowercase();
-        if !valid_token(&token) {
-            self.report = "Conecte a ponte ADB na aba Mais.".into();
+    }
+
+    fn send(&mut self, ctx: &egui::Context, connection: Connection, action: Action, silent: bool) {
+        if self.task.is_some() {
             return;
         }
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
+        let app = self.app.clone();
         std::thread::spawn(move || {
-            let result = request(&token, action.clone());
-            let _ = tx.send((action, result));
+            let response = connection.request(&app, action.clone());
+            let _ = tx.send(TaskResult {
+                connection,
+                action,
+                response,
+                silent,
+            });
             ctx.request_repaint();
         });
         self.task = Some(rx);
-        self.report = "Aguardando resposta do Android…".into();
+        if !silent {
+            self.report = "Aguardando resposta do Android…".into();
+        }
     }
 
-    fn receive(&mut self) {
-        if let Some((action, response)) = self.task.as_ref().and_then(|task| task.try_recv().ok()) {
+    fn disconnect(&mut self) {
+        self.connection = None;
+        self.model = None;
+        self.overlay = None;
+        self.tab = Tab::Home;
+        self.confirm_trim = false;
+    }
+
+    fn receive(&mut self, ctx: &egui::Context) {
+        if let Some(TaskResult {
+            connection,
+            action,
+            response,
+            silent,
+        }) = self.task.as_ref().and_then(|task| task.try_recv().ok())
+        {
             self.task = None;
             match response {
-                Ok(result) => {
-                    if matches!(action, Action::Status) {
-                        self.model = Some(result.clone());
+                Ok(result) if matches!(action, Action::Status) => {
+                    if !silent || self.connection.is_some() {
+                        self.model = Some(result);
+                        self.connection = Some(connection);
+                        if !silent {
+                            self.report.clear();
+                        }
                     }
-                    if matches!(action, Action::Games) {
-                        self.games = result
-                            .lines()
-                            .filter(|name| crate::valid_package(name))
-                            .map(str::to_owned)
-                            .collect();
-                        self.report = format!("{} aplicativos disponíveis.", self.games.len());
+                }
+                Ok(result) if matches!(action, Action::Games) => {
+                    self.games = result
+                        .lines()
+                        .filter(|name| crate::valid_package(name))
+                        .map(str::to_owned)
+                        .collect();
+                    self.report = format!("{} aplicativos disponíveis.", self.games.len());
+                }
+                Ok(result) => {
+                    self.report = if result.is_empty() {
+                        "Android aceitou o comando.".into()
                     } else {
-                        self.report = if result.is_empty() {
-                            "Android aceitou o comando.".into()
-                        } else {
-                            result
-                        };
+                        result
                     }
                 }
                 Err(error) => {
                     if matches!(action, Action::Status) {
-                        self.model = None;
+                        self.disconnect();
                     }
                     self.report = error;
                 }
@@ -213,6 +283,154 @@ impl Nator {
         if let Some(error) = self.overlay.as_ref().and_then(overlay::Overlay::error) {
             self.overlay = None;
             self.report = error;
+        }
+        if self.shizuku_pending {
+            let state = shizuku::state(&self.app);
+            match state {
+                3 => {
+                    self.shizuku_pending = false;
+                    self.send(ctx, Connection::Shizuku, Action::Status, false);
+                }
+                0 | 4 | 5 => {
+                    self.shizuku_pending = false;
+                    self.report = match state {
+                        4 => "A autorização do Shizuku foi recusada.".into(),
+                        5 => shizuku::error(&self.app),
+                        _ => "Inicie o serviço no app Shizuku e tente novamente.".into(),
+                    };
+                }
+                _ => {}
+            }
+        }
+        let now = Instant::now();
+        if now >= self.next_check {
+            self.next_check = now + Duration::from_secs(3);
+            match self.connection.clone() {
+                Some(Connection::Shizuku) if shizuku::state(&self.app) != 3 => {
+                    self.disconnect();
+                    self.report = "A conexão com o Shizuku foi encerrada.".into();
+                }
+                Some(connection @ Connection::Pc(_)) => {
+                    self.send(ctx, connection, Action::Status, true)
+                }
+                _ => {}
+            }
+        }
+        ctx.request_repaint_after(if self.shizuku_pending {
+            Duration::from_millis(250)
+        } else {
+            self.next_check.saturating_duration_since(now)
+        });
+    }
+
+    fn connect_page(&mut self, ui: &mut egui::Ui) {
+        use crate::ui::{heading, icon_button, power_emblem, Icon};
+        ui.add_space((ui.available_height() * 0.07).clamp(12.0, 42.0));
+        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+            ui.label(RichText::new("NATOR PERFORMANCE").size(11.0).color(CYAN));
+            power_emblem(ui);
+            ui.add(egui::Label::new(heading("Conectar ao Android", 29.0)).wrap());
+            ui.add(
+                egui::Label::new(
+                    RichText::new("A conexão libera os perfis, o monitor e as ferramentas.")
+                        .color(MUTED),
+                )
+                .wrap(),
+            );
+        });
+        ui.add_space(16.0);
+        if !self.report.is_empty() {
+            ui.add(egui::Label::new(RichText::new(&self.report).color(CYAN)).wrap());
+        }
+        if self.use_pc {
+            card(ui, "ADB pelo computador", |ui| {
+                ui.label(
+                    RichText::new(
+                        "Execute nator-adb no computador e cole o código da sessão aqui.",
+                    )
+                    .color(MUTED),
+                );
+                ui.add_sized(
+                    [ui.available_width(), 44.0],
+                    egui::TextEdit::singleline(&mut self.token)
+                        .password(true)
+                        .desired_width(ui.available_width())
+                        .hint_text("Código da sessão"),
+                );
+                if button(ui, "Colar código", self.task.is_none(), false).clicked() {
+                    match self.clipboard() {
+                        Ok(code) if valid_token(code.trim()) => {
+                            self.token = code.trim().to_ascii_lowercase()
+                        }
+                        _ => {
+                            self.report =
+                                "A área de transferência não contém um código válido.".into()
+                        }
+                    }
+                }
+                if button(ui, "Verificar e conectar", self.task.is_none(), true).clicked() {
+                    let token = self.token.trim().to_ascii_lowercase();
+                    if valid_token(&token) {
+                        self.send(ui.ctx(), Connection::Pc(token), Action::Status, false);
+                    } else {
+                        self.report = "Informe o código de 32 caracteres da ponte ADB.".into();
+                    }
+                }
+            });
+            if icon_button(
+                ui,
+                Icon::Link,
+                "Usar Shizuku no celular",
+                self.task.is_none(),
+                false,
+            )
+            .clicked()
+            {
+                self.use_pc = false;
+                self.report.clear();
+            }
+        } else {
+            spotlight(ui, "Shizuku", |ui| {
+                ui.label(RichText::new("Inicie o serviço no app Shizuku e autorize o NATOR para conectar pelo celular.").color(MUTED));
+                let label = if self.shizuku_pending {
+                    "Aguardando autorização…"
+                } else {
+                    "Conectar via Shizuku"
+                };
+                if icon_button(
+                    ui,
+                    Icon::Link,
+                    label,
+                    !self.shizuku_pending && self.task.is_none(),
+                    true,
+                )
+                .clicked()
+                {
+                    if shizuku::state(&self.app) == 0 {
+                        self.report = "Abra o app Shizuku, inicie o serviço e volte aqui.".into();
+                    } else {
+                        match shizuku::connect(&self.app) {
+                            Ok(()) => {
+                                self.shizuku_pending = true;
+                                self.report.clear();
+                            }
+                            Err(error) => self.report = error,
+                        }
+                    }
+                }
+            });
+            if icon_button(
+                ui,
+                Icon::Computer,
+                "Usar ADB pelo computador",
+                !self.shizuku_pending && self.task.is_none(),
+                false,
+            )
+            .clicked()
+            {
+                self.use_pc = true;
+                self.report.clear();
+            }
         }
     }
 
@@ -268,11 +486,10 @@ impl Nator {
             self.report = "Sobreposição desligada.".into();
             return;
         }
-        if self.model.is_none() {
-            self.report = "Conecte a ponte ADB na aba Mais.".into();
+        let Some(connection) = self.connection.clone() else {
             return;
-        }
-        match overlay::Overlay::start(&self.app, &self.token, &self.game, ctx.clone()) {
+        };
+        match overlay::Overlay::start(&self.app, connection, &self.game, ctx.clone()) {
             Ok(Some(overlay)) => {
                 self.overlay = Some(overlay);
                 self.report = "Medindo a camada do jogo selecionado…".into();
@@ -332,38 +549,46 @@ impl Nator {
     }
 
     fn home(&mut self, ui: &mut egui::Ui) {
-        spotlight(ui, "Central de jogos", |ui| {
-            if let Some(brand) = &self.brand {
-                let side = ui.available_width().min(96.0);
-                ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-                    ui.add(
-                        egui::Image::new((brand.id(), egui::Vec2::splat(side))).corner_radius(22),
-                    );
-                });
-            }
-            ui.label(
-                RichText::new(self.game_name())
-                    .size(27.0)
-                    .strong()
-                    .color(TEXT),
-            );
-            ui.add_space(4.0);
-            if button(ui, "▶  Abrir jogo", self.task.is_none(), true).clicked() {
-                self.submit(ui.ctx(), Action::Launch(self.game.clone()));
+        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+            ui.add_space(7.0);
+            ui.add(egui::Label::new(crate::ui::heading(self.game_name(), 29.0)).wrap());
+            if let Some(controller) = &self.controller {
+                let width = ui.available_width().min(440.0);
+                let height = width * controller.size_vec2().y / controller.size_vec2().x;
+                ui.add(
+                    egui::Image::new((controller.id(), egui::vec2(width, height)))
+                        .corner_radius(26),
+                );
             }
         });
+        if crate::ui::icon_button(
+            ui,
+            crate::ui::Icon::Play,
+            "Abrir jogo",
+            self.task.is_none(),
+            true,
+        )
+        .clicked()
+        {
+            self.submit(ui.ctx(), Action::Launch(self.game.clone()));
+        }
         self.game_picker(ui);
         card(ui, "Atalhos", |ui| {
-            if button(ui, "Perfis de jogo", true, false).clicked() {
+            if crate::ui::icon_button(ui, crate::ui::Icon::Bolt, "Perfis de jogo", true, false)
+                .clicked()
+            {
                 self.tab = Tab::Turbo;
             }
-            if button(ui, "FPS na tela", true, false).clicked() {
+            if crate::ui::icon_button(ui, crate::ui::Icon::Gauge, "FPS na tela", true, false)
+                .clicked()
+            {
                 self.tab = Tab::Monitor;
             }
         });
     }
 
     fn turbo(&mut self, ui: &mut egui::Ui) {
+        ui.label(crate::ui::heading("Turbo", 27.0));
         self.game_picker(ui);
         card(ui, "Perfil do Android", |ui| {
             for (label, mode) in [
@@ -416,6 +641,7 @@ impl Nator {
     }
 
     fn monitor(&mut self, ui: &mut egui::Ui) {
+        ui.label(crate::ui::heading("Monitor", 27.0));
         spotlight(ui, "FPS no jogo", |ui| {
             overlay_indicator(ui, self.overlay.is_some());
             ui.label(RichText::new("Estimativa de quadros apresentados pela camada do jogo. A disponibilidade depende da ROM.").color(MUTED));
@@ -425,7 +651,7 @@ impl Nator {
             } else {
                 "Ligar contador no canto"
             };
-            if button(ui, label, true, true).clicked() {
+            if crate::ui::icon_button(ui, crate::ui::Icon::Gauge, label, true, true).clicked() {
                 self.toggle_overlay(ui.ctx());
             }
         });
@@ -440,33 +666,19 @@ impl Nator {
     }
 
     fn more(&mut self, ui: &mut egui::Ui) {
-        card(ui, "Conexão ADB", |ui| {
-            ui.label(
-                RichText::new(
-                    "Execute nator-adb no computador conectado e cole o código da sessão.",
-                )
-                .color(MUTED),
-            );
-            ui.add_sized(
-                [ui.available_width(), 44.0],
-                egui::TextEdit::singleline(&mut self.token)
-                    .password(true)
-                    .desired_width(ui.available_width())
-                    .hint_text("Código da sessão"),
-            );
-            if button(ui, "Colar código", true, false).clicked() {
-                match self.clipboard() {
-                    Ok(code) if valid_token(code.trim()) => {
-                        self.token = code.trim().to_ascii_lowercase();
-                        self.model = None;
-                    }
-                    _ => {
-                        self.report = "A área de transferência não contém um código válido.".into()
-                    }
+        ui.label(crate::ui::heading("Ferramentas", 27.0));
+        if let Some(name) = self.connection.as_ref().map(Connection::name) {
+            card(ui, "Conexão", |ui| {
+                ui.label(RichText::new(name).color(CYAN));
+                if let Some(model) = self.model.as_deref() {
+                    ui.label(RichText::new(model).color(MUTED));
                 }
-            }
-            self.action(ui, "Testar conexão", Action::Status);
-        });
+                if button(ui, "Desconectar", self.task.is_none(), false).clicked() {
+                    self.disconnect();
+                    self.report.clear();
+                }
+            });
+        }
         card(ui, "Preparação do jogo", |ui| {
             ui.label(RichText::new("Compila código gerenciado pelo Android. A renderização nativa e os shaders dependem do jogo.").color(MUTED));
             self.action(
@@ -616,14 +828,14 @@ impl Nator {
             }
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new("NATOR PERFORMANCE").size(18.0).strong());
-                let (status, color) = match self.model.as_deref() {
-                    Some(model) => (model, CYAN),
-                    None => ("ADB desconectado", MUTED),
-                };
+                ui.label(crate::ui::heading("NATOR PERFORMANCE", 18.0));
+                let status = self
+                    .connection
+                    .as_ref()
+                    .map_or("Desconectado", Connection::name);
                 if ui
                     .add(
-                        egui::Label::new(RichText::new(status).size(12.0).color(color))
+                        egui::Label::new(RichText::new(status).size(12.0).color(CYAN))
                             .wrap()
                             .sense(egui::Sense::click()),
                     )
@@ -746,7 +958,7 @@ fn draw_tab_icon(painter: &egui::Painter, tab: Tab, center: egui::Pos2, color: C
 
 impl eframe::App for Nator {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        self.receive();
+        self.receive(ctx);
         let safe = safe_insets(&self.app, ctx.pixels_per_point());
         let margin = if ctx.screen_rect().width() < 350.0 {
             10
@@ -766,6 +978,23 @@ impl eframe::App for Nator {
                 ..horizontal
             })
         };
+
+        if self.connection.is_none() {
+            egui::CentralPanel::default()
+                .frame(frame(8 + safe.top, 8 + safe.bottom))
+                .show(ctx, |ui| {
+                    let rect = ui.max_rect().expand(f32::from(margin));
+                    ui.painter()
+                        .add(gradient(rect, 0.0, Color32::from_rgb(43, 47, 52), BG));
+                    column(ui, 460.0, |ui| {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .id_salt("conectar")
+                            .show(ui, |ui| self.connect_page(ui));
+                    });
+                });
+            return;
+        }
 
         egui::TopBottomPanel::top("header")
             .frame(frame(10 + safe.top, 10))

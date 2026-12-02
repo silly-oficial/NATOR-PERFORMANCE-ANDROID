@@ -11,6 +11,95 @@ pub const MUTED: Color32 = Color32::from_rgb(180, 186, 192);
 #[cfg(target_os = "android")]
 pub const TEXT: Color32 = Color32::from_rgb(241, 244, 246);
 
+#[cfg(target_os = "android")]
+pub fn install_fonts(ctx: &egui::Context) {
+    use std::sync::Arc;
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "Manrope".into(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/Manrope-Regular.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        "Manrope Bold".into(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/Manrope-Bold.ttf"
+        ))),
+    );
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .insert(0, "Manrope".into());
+    fonts.families.insert(
+        egui::FontFamily::Name("Manrope Bold".into()),
+        vec!["Manrope Bold".into(), "Manrope".into()],
+    );
+    ctx.set_fonts(fonts);
+}
+
+pub fn heading(title: &str, size: f32) -> RichText {
+    let text = RichText::new(title).size(size).strong();
+    #[cfg(target_os = "android")]
+    let text = text.family(egui::FontFamily::Name("Manrope Bold".into()));
+    text
+}
+
+#[cfg(target_os = "android")]
+pub fn power_emblem(ui: &mut egui::Ui) {
+    let size = ui.available_width().min(145.0);
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
+    let center = rect.center();
+    let radius = size * 0.32;
+    let painter = ui.painter();
+    for index in (0..12).rev() {
+        let falloff = 1.0 - index as f32 / 12.0;
+        painter.circle_filled(
+            center,
+            radius + index as f32 * 3.0,
+            Color32::from_rgba_unmultiplied(58, 187, 231, (falloff * 8.0) as u8),
+        );
+    }
+    painter.add(
+        egui::Shadow {
+            offset: [3, 6],
+            blur: 17,
+            spread: 3,
+            color: Color32::from_black_alpha(185),
+        }
+        .as_shape(
+            egui::Rect::from_center_size(center, egui::Vec2::splat(2.0 * radius)),
+            radius as u8,
+        ),
+    );
+    painter.add(gradient(
+        egui::Rect::from_center_size(center, egui::Vec2::splat(2.0 * radius)),
+        radius,
+        Color32::from_rgb(55, 63, 69),
+        Color32::from_rgb(18, 21, 23),
+    ));
+    painter.circle_stroke(
+        center,
+        radius,
+        egui::Stroke::new(1.0, Color32::from_rgb(70, 82, 88)),
+    );
+    let arc = (0..38)
+        .map(|step| {
+            let angle = -0.95 + step as f32 * 5.04 / 37.0;
+            center + egui::Vec2::angled(angle) * (radius * 0.32)
+        })
+        .collect();
+    painter.add(egui::Shape::line(arc, egui::Stroke::new(2.6, CYAN)));
+    painter.line_segment(
+        [
+            center - egui::vec2(0.0, 19.0),
+            center - egui::vec2(0.0, 3.0),
+        ],
+        egui::Stroke::new(2.6, CYAN),
+    );
+}
+
 pub fn column(ui: &mut egui::Ui, max_width: f32, draw: impl FnOnce(&mut egui::Ui)) {
     let width = ui.available_width().min(max_width);
     let offset = ((ui.available_width() - width) / 2.0).max(0.0);
@@ -63,7 +152,7 @@ fn surface(
     let rim = painter.add(egui::Shape::Noop);
     let card = egui::Frame::new().inner_margin(16).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        ui.label(RichText::new(title).size(17.0).strong());
+        ui.label(heading(title, 17.0));
         ui.add_space(3.0);
         draw(ui);
     });
@@ -127,9 +216,7 @@ pub fn button(ui: &mut egui::Ui, title: &str, enabled: bool, primary: bool) -> e
     let base = painter.add(egui::Shape::Noop);
     let rim = painter.add(egui::Shape::Noop);
     let text = if primary {
-        RichText::new(title)
-            .strong()
-            .color(if enabled { CYAN } else { MUTED })
+        heading(title, 14.0).color(if enabled { CYAN } else { MUTED })
     } else {
         RichText::new(title)
     };
@@ -219,6 +306,100 @@ pub fn overlay_indicator(ui: &mut egui::Ui, active: bool) {
             if active { CYAN } else { MUTED },
         );
     });
+}
+
+#[cfg(target_os = "android")]
+#[derive(Clone, Copy)]
+pub enum Icon {
+    Play,
+    Link,
+    Computer,
+    Gauge,
+    Bolt,
+}
+
+#[cfg(target_os = "android")]
+pub fn icon_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    title: &str,
+    enabled: bool,
+    primary: bool,
+) -> egui::Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding.x = 35.0;
+        let response = button(ui, title, enabled, primary);
+        let center = egui::pos2(response.rect.left() + 19.0, response.rect.center().y);
+        let color = if primary && enabled { CYAN } else { MUTED };
+        let painter = ui.painter();
+        let stroke = egui::Stroke::new(1.5, color);
+        let path = |points: &[(f32, f32)]| {
+            painter.add(egui::Shape::line(
+                points
+                    .iter()
+                    .map(|&(x, y)| center + egui::vec2(x, y))
+                    .collect(),
+                stroke,
+            ));
+        };
+        match icon {
+            Icon::Play => path(&[(-4.0, -7.0), (7.0, 0.0), (-4.0, 7.0), (-4.0, -7.0)]),
+            Icon::Link => {
+                path(&[
+                    (-1.0, -4.0),
+                    (3.0, -8.0),
+                    (7.0, -8.0),
+                    (9.0, -5.0),
+                    (9.0, -2.0),
+                    (4.0, 3.0),
+                ]);
+                path(&[
+                    (1.0, 4.0),
+                    (-3.0, 8.0),
+                    (-7.0, 8.0),
+                    (-9.0, 5.0),
+                    (-9.0, 2.0),
+                    (-4.0, -3.0),
+                ]);
+                path(&[(-3.0, 3.0), (3.0, -3.0)]);
+            }
+            Icon::Computer => {
+                painter.rect_stroke(
+                    egui::Rect::from_center_size(
+                        center - egui::vec2(0.0, 2.0),
+                        egui::vec2(16.0, 12.0),
+                    ),
+                    2,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+                path(&[(0.0, 4.0), (0.0, 8.0)]);
+                path(&[(-4.0, 8.0), (4.0, 8.0)]);
+            }
+            Icon::Gauge => {
+                let arc = (0..=16)
+                    .map(|index| {
+                        let angle =
+                            -std::f32::consts::PI + index as f32 / 16.0 * std::f32::consts::PI;
+                        center + egui::vec2(0.0, 4.0) + egui::Vec2::angled(angle) * 8.0
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(arc, stroke));
+                path(&[(0.0, 4.0), (4.0, -1.0)]);
+            }
+            Icon::Bolt => path(&[
+                (2.0, -8.0),
+                (-6.0, 1.0),
+                (-1.0, 1.0),
+                (-2.0, 8.0),
+                (6.0, -1.0),
+                (1.0, -1.0),
+                (2.0, -8.0),
+            ]),
+        }
+        response
+    })
+    .inner
 }
 
 #[cfg(test)]

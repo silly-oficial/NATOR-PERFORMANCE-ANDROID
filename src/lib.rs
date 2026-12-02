@@ -78,3 +78,8 @@ mod overlay;
 
 #[cfg(any(target_os = "android", test))]
 mod ui;
+
+pub mod device;
+
+#[cfg(target_os = "android")]
+mod shizuku;
