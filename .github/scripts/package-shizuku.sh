@@ -74,6 +74,16 @@ PY
 
 "$tools/aapt" package -f -M "$work/AndroidManifest.xml" -S res -I "$platform/android.jar" -F "$work/unsigned.apk"
 unzip -q "$rust_apk" 'lib/*' -d "$work/dex"
+native="$work/dex/lib/arm64-v8a/libnator_performance.so"
+llvm_bin="${ANDROID_NDK_HOME:?Android NDK is required}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+before=$(wc -c < "$native")
+"$llvm_bin/llvm-strip" --strip-unneeded "$native"
+after=$(wc -c < "$native")
+printf 'Biblioteca nativa: %s → %s bytes\n' "$before" "$after"
+"$llvm_bin/llvm-readelf" -Wl "$native" |
+    awk '$1 == "LOAD" { count++; if ($NF != "0x4000") bad=1 } END { exit (bad || !count) }'
+"$llvm_bin/llvm-nm" --dynamic --defined-only "$native" > "$work/native-symbols.txt"
+grep -q ' ANativeActivity_onCreate$' "$work/native-symbols.txt"
 (
     cd "$work/dex"
     for dex in classes*.dex; do
@@ -92,3 +102,9 @@ grep -q 'NatorActivity' "$work/manifest.txt"
 grep -q 'ShizukuProvider' "$work/manifest.txt"
 unzip -Z1 "$output" > "$work/apk-entries.txt"
 grep -x 'classes.dex' "$work/apk-entries.txt"
+apk_size=$(wc -c < "$output")
+printf 'APK final: %s bytes\n' "$apk_size"
+if (( apk_size > 16 * 1024 * 1024 )); then
+    echo 'O APK ultrapassou 16 MiB.' >&2
+    exit 1
+fi

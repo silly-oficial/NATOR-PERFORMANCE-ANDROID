@@ -109,7 +109,6 @@ struct Nator {
     app: AndroidApp,
     tab: Tab,
     brand: Option<egui::TextureHandle>,
-    controller: Option<egui::TextureHandle>,
     token: String,
     connection: Option<Connection>,
     use_pc: bool,
@@ -173,7 +172,6 @@ impl Nator {
             })
         };
         let brand = texture("nator", include_bytes!("../res/drawable/nator_icon.png"));
-        let controller = texture("controller", include_bytes!("../assets/controller.jpg"));
         let game = app
             .internal_data_path()
             .and_then(|path| std::fs::read_to_string(path.join("game")).ok())
@@ -183,7 +181,6 @@ impl Nator {
             app,
             tab: Tab::Home,
             brand,
-            controller,
             token: String::new(),
             connection: None,
             use_pc: false,
@@ -502,7 +499,16 @@ impl Nator {
     }
 
     fn action(&mut self, ui: &mut egui::Ui, label: &str, action: Action) {
-        if button(ui, label, self.task.is_none(), false).clicked() {
+        use crate::ui::{icon_button, Icon};
+        let icon = match &action {
+            Action::Games => Icon::Grid,
+            Action::Mode(..) | Action::Custom(..) | Action::Animations(..) => Icon::Sliders,
+            Action::Refresh(..) => Icon::Computer,
+            Action::Temperature | Action::Diagnose(..) => Icon::Dial,
+            Action::Restart(..) | Action::Launch(..) => Icon::Play,
+            _ => Icon::Layers,
+        };
+        if icon_button(ui, icon, label, self.task.is_none(), false).clicked() {
             self.submit(ui.ctx(), action);
         }
     }
@@ -516,80 +522,65 @@ impl Nator {
     }
 
     fn game_picker(&mut self, ui: &mut egui::Ui) {
-        card(ui, "Seu jogo", |ui| {
-            let mut game = self.game.clone();
-            egui::ComboBox::from_id_salt("games")
-                .width((ui.available_width() - 26.0).max(24.0))
-                .truncate()
-                .selected_text(self.game_name())
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut game, MINECRAFT.to_owned(), "Minecraft");
-                    for package in &self.games {
-                        if package != MINECRAFT {
-                            if ui
-                                .add(egui::Button::new(package).selected(game == *package).wrap())
-                                .clicked()
-                            {
-                                game = package.clone();
-                            }
+        let mut game = self.game.clone();
+        egui::ComboBox::from_id_salt("games")
+            .width((ui.available_width() - 24.0).max(24.0))
+            .truncate()
+            .selected_text(self.game_name())
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut game, MINECRAFT.to_owned(), "Minecraft");
+                for package in &self.games {
+                    if package != MINECRAFT {
+                        if ui
+                            .add(egui::Button::new(package).selected(game == *package).wrap())
+                            .clicked()
+                        {
+                            game = package.clone();
                         }
                     }
-                });
-            if game != self.game {
-                self.overlay = None;
-                self.game = game;
-                if let Some(path) = self.app.internal_data_path() {
-                    if let Err(error) = std::fs::write(path.join("game"), &self.game) {
-                        self.report = format!("Não foi possível salvar a seleção: {error}");
-                    }
+                }
+            });
+        if game != self.game {
+            self.overlay = None;
+            self.game = game;
+            if let Some(path) = self.app.internal_data_path() {
+                if let Err(error) = std::fs::write(path.join("game"), &self.game) {
+                    self.report = format!("Não foi possível salvar a seleção: {error}");
                 }
             }
-            self.action(ui, "Listar apps instalados", Action::Games);
-        });
+        }
+        self.action(ui, "Listar apps instalados", Action::Games);
     }
 
     fn home(&mut self, ui: &mut egui::Ui) {
-        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-            ui.add_space(7.0);
-            ui.add(egui::Label::new(crate::ui::heading(self.game_name(), 29.0)).wrap());
-            if let Some(controller) = &self.controller {
-                let width = ui.available_width().min(440.0);
-                let height = width * controller.size_vec2().y / controller.size_vec2().x;
-                ui.add(
-                    egui::Image::new((controller.id(), egui::vec2(width, height)))
-                        .corner_radius(26),
-                );
+        use crate::ui::{heading, icon_button, Icon};
+        spotlight(ui, "Jogo selecionado", |ui| {
+            ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                if let Some(brand) = &self.brand {
+                    let size = ui.available_width().min(104.0);
+                    ui.add(
+                        egui::Image::new((brand.id(), egui::Vec2::splat(size))).corner_radius(26),
+                    );
+                }
+                ui.add(egui::Label::new(heading(self.game_name(), 24.0)).wrap());
+            });
+            if icon_button(ui, Icon::Play, "Abrir jogo", self.task.is_none(), true).clicked() {
+                self.submit(ui.ctx(), Action::Launch(self.game.clone()));
             }
         });
-        if crate::ui::icon_button(
-            ui,
-            crate::ui::Icon::Play,
-            "Abrir jogo",
-            self.task.is_none(),
-            true,
-        )
-        .clicked()
-        {
-            self.submit(ui.ctx(), Action::Launch(self.game.clone()));
-        }
-        self.game_picker(ui);
-        card(ui, "Atalhos", |ui| {
-            if crate::ui::icon_button(ui, crate::ui::Icon::Bolt, "Perfis de jogo", true, false)
-                .clicked()
-            {
+        card(ui, "Biblioteca", |ui| self.game_picker(ui));
+        card(ui, "Acesso rápido", |ui| {
+            if icon_button(ui, Icon::Sliders, "Perfis de jogo", true, false).clicked() {
                 self.tab = Tab::Turbo;
             }
-            if crate::ui::icon_button(ui, crate::ui::Icon::Gauge, "FPS na tela", true, false)
-                .clicked()
-            {
+            if icon_button(ui, Icon::Dial, "FPS na tela", true, false).clicked() {
                 self.tab = Tab::Monitor;
             }
         });
     }
 
     fn turbo(&mut self, ui: &mut egui::Ui) {
-        ui.label(crate::ui::heading("Turbo", 27.0));
-        self.game_picker(ui);
+        card(ui, "Seu jogo", |ui| self.game_picker(ui));
         card(ui, "Perfil do Android", |ui| {
             for (label, mode) in [
                 ("Normal", Mode::Standard),
@@ -601,30 +592,32 @@ impl Nator {
         });
         card(ui, "Gráficos", |ui| {
             ui.label(RichText::new("Reabra o jogo após aplicar os ajustes.").color(MUTED));
-            ui.label(RichText::new("Resolução interna").strong());
-            ui.horizontal_wrapped(|ui| {
-                for (label, scale) in [
+            ui.label(crate::ui::heading("Resolução interna", 14.0));
+            crate::ui::options(
+                ui,
+                &mut self.scale,
+                &[
                     ("Original", Scale::Original),
                     ("90%", Scale::High),
                     ("80%", Scale::Medium),
                     ("70%", Scale::Low),
-                ] {
-                    ui.selectable_value(&mut self.scale, scale, label);
-                }
-            });
-            ui.label(RichText::new("Limite de FPS").strong());
-            ui.horizontal_wrapped(|ui| {
-                for (label, fps) in [
+                ],
+                4,
+            );
+            ui.label(crate::ui::heading("Limite de FPS", 14.0));
+            crate::ui::options(
+                ui,
+                &mut self.fps,
+                &[
                     ("Padrão", FrameLimit::Default),
                     ("30", FrameLimit::F30),
                     ("45", FrameLimit::F45),
                     ("60", FrameLimit::F60),
                     ("90", FrameLimit::F90),
                     ("120", FrameLimit::F120),
-                ] {
-                    ui.selectable_value(&mut self.fps, fps, label);
-                }
-            });
+                ],
+                3,
+            );
             if button(ui, "Aplicar perfil", self.task.is_none(), true).clicked() {
                 self.submit(
                     ui.ctx(),
@@ -641,7 +634,6 @@ impl Nator {
     }
 
     fn monitor(&mut self, ui: &mut egui::Ui) {
-        ui.label(crate::ui::heading("Monitor", 27.0));
         spotlight(ui, "FPS no jogo", |ui| {
             overlay_indicator(ui, self.overlay.is_some());
             ui.label(RichText::new("Estimativa de quadros apresentados pela camada do jogo. A disponibilidade depende da ROM.").color(MUTED));
@@ -651,7 +643,7 @@ impl Nator {
             } else {
                 "Ligar contador no canto"
             };
-            if crate::ui::icon_button(ui, crate::ui::Icon::Gauge, label, true, true).clicked() {
+            if crate::ui::icon_button(ui, crate::ui::Icon::Dial, label, true, true).clicked() {
                 self.toggle_overlay(ui.ctx());
             }
         });
@@ -666,7 +658,6 @@ impl Nator {
     }
 
     fn more(&mut self, ui: &mut egui::Ui) {
-        ui.label(crate::ui::heading("Ferramentas", 27.0));
         if let Some(name) = self.connection.as_ref().map(Connection::name) {
             card(ui, "Conexão", |ui| {
                 ui.label(RichText::new(name).color(CYAN));
@@ -822,67 +813,49 @@ fn safe_insets(app: &AndroidApp, pixels_per_point: f32) -> egui::Margin {
 
 impl Nator {
     fn header(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if let Some(brand) = self.brand.as_ref().filter(|_| self.tab != Tab::Home) {
-                ui.add(egui::Image::new((brand.id(), egui::vec2(44.0, 44.0))).corner_radius(14));
+        let title = match self.tab {
+            Tab::Home => "Início",
+            Tab::Turbo => "Turbo",
+            Tab::Monitor => "Monitor",
+            Tab::More => "Ferramentas",
+        };
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let status = self
+                .connection
+                .as_ref()
+                .map_or("Desconectado", Connection::name);
+            if ui
+                .add(
+                    egui::Label::new(RichText::new(status).size(11.0).color(CYAN))
+                        .wrap()
+                        .sense(egui::Sense::click()),
+                )
+                .clicked()
+            {
+                self.tab = Tab::More;
             }
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(crate::ui::heading("NATOR PERFORMANCE", 18.0));
-                let status = self
-                    .connection
-                    .as_ref()
-                    .map_or("Desconectado", Connection::name);
-                if ui
-                    .add(
-                        egui::Label::new(RichText::new(status).size(12.0).color(CYAN))
-                            .wrap()
-                            .sense(egui::Sense::click()),
-                    )
-                    .clicked()
-                {
-                    self.tab = Tab::More;
-                }
-            });
+            ui.label(crate::ui::heading(title, 25.0));
         });
     }
 
     fn navigation(&mut self, ui: &mut egui::Ui) {
+        use crate::ui::{tab, Icon};
         let painter = ui.painter().clone();
         let shadow = painter.add(egui::Shape::Noop);
         let base = painter.add(egui::Shape::Noop);
-        let dock = egui::Frame::new().inner_margin(4).show(ui, |ui| {
+        let dock = egui::Frame::new().inner_margin(5).show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            ui.spacing_mut().button_padding.x = 1.0;
             let width = (ui.available_width() - 6.0).max(4.0) / 4.0;
             ui.horizontal(|ui| {
-                for (tab, label) in [
-                    (Tab::Home, "Início"),
-                    (Tab::Turbo, "Turbo"),
-                    (Tab::Monitor, "Monitor"),
-                    (Tab::More, "Mais"),
+                for (target, label, icon) in [
+                    (Tab::Home, "Início", Icon::Layers),
+                    (Tab::Turbo, "Turbo", Icon::Sliders),
+                    (Tab::Monitor, "Monitor", Icon::Dial),
+                    (Tab::More, "Mais", Icon::Grid),
                 ] {
-                    let selected = self.tab == tab;
-                    let color = if selected { CYAN } else { MUTED };
-                    let text = RichText::new(format!("\n{label}")).size(11.0).color(color);
-                    let control = egui::Button::new(text)
-                        .fill(if selected {
-                            Color32::from_rgb(42, 56, 62)
-                        } else {
-                            Color32::TRANSPARENT
-                        })
-                        .stroke(egui::Stroke::NONE)
-                        .corner_radius(19)
-                        .wrap();
-                    let response = ui.add_sized([width, 48.0], control);
-                    draw_tab_icon(
-                        ui.painter(),
-                        tab,
-                        egui::pos2(response.rect.center().x, response.rect.top() + 14.0),
-                        color,
-                    );
-                    if response.clicked() {
-                        self.tab = tab;
+                    if tab(ui, label, icon, width, self.tab == target).clicked() {
+                        self.tab = target;
                     }
                 }
             });
@@ -891,10 +864,10 @@ impl Nator {
         painter.set(
             shadow,
             egui::Shadow {
-                offset: [0, 3],
-                blur: 14,
+                offset: [0, 5],
+                blur: 15,
                 spread: 1,
-                color: Color32::from_black_alpha(140),
+                color: Color32::from_black_alpha(150),
             }
             .as_shape(rect, 24),
         );
@@ -903,56 +876,10 @@ impl Nator {
             gradient(
                 rect,
                 24.0,
-                Color32::from_rgba_unmultiplied(52, 57, 61, 235),
-                Color32::from_rgb(22, 24, 27),
+                Color32::from_rgba_unmultiplied(48, 55, 61, 225),
+                Color32::from_rgb(21, 23, 26),
             ),
         );
-    }
-}
-
-fn draw_tab_icon(painter: &egui::Painter, tab: Tab, center: egui::Pos2, color: Color32) {
-    let line = |points: &[(f32, f32)]| {
-        painter.add(egui::Shape::line(
-            points
-                .iter()
-                .map(|&(x, y)| center + egui::vec2(x, y))
-                .collect(),
-            egui::Stroke::new(1.5, color),
-        ));
-    };
-    match tab {
-        Tab::Home => line(&[
-            (-7.0, -1.0),
-            (0.0, -7.0),
-            (7.0, -1.0),
-            (5.0, -1.0),
-            (5.0, 6.0),
-            (-5.0, 6.0),
-            (-5.0, -1.0),
-            (-7.0, -1.0),
-        ]),
-        Tab::Turbo => line(&[
-            (2.0, -8.0),
-            (-5.0, 1.0),
-            (-0.8, 1.0),
-            (-2.0, 8.0),
-            (5.0, -1.0),
-            (0.8, -1.0),
-            (2.0, -8.0),
-        ]),
-        Tab::Monitor => line(&[
-            (-8.0, 0.0),
-            (-5.0, 0.0),
-            (-2.5, -5.0),
-            (0.5, 5.0),
-            (3.5, -1.0),
-            (8.0, -1.0),
-        ]),
-        Tab::More => {
-            for x in [-5.0, 0.0, 5.0] {
-                painter.circle_filled(center + egui::vec2(x, 0.0), 1.25, color);
-            }
-        }
     }
 }
 
@@ -985,7 +912,7 @@ impl eframe::App for Nator {
                 .show(ctx, |ui| {
                     let rect = ui.max_rect().expand(f32::from(margin));
                     ui.painter()
-                        .add(gradient(rect, 0.0, Color32::from_rgb(43, 47, 52), BG));
+                        .add(gradient(rect, 0.0, Color32::from_rgb(37, 43, 47), BG));
                     column(ui, 460.0, |ui| {
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
@@ -1011,13 +938,13 @@ impl eframe::App for Nator {
             .show(ctx, |ui| {
                 let rect = ui.max_rect().expand(f32::from(margin));
                 ui.painter()
-                    .add(gradient(rect, 0.0, Color32::from_rgb(38, 40, 43), BG));
+                    .add(gradient(rect, 0.0, Color32::from_rgb(37, 43, 47), BG));
                 column(ui, 600.0, |ui| {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .id_salt(self.tab as u8)
                         .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 14.0;
+                            ui.spacing_mut().item_spacing.y = 12.0;
                             ui.add_space(10.0);
                             if !self.report.is_empty() {
                                 egui::CollapsingHeader::new("Retorno do Android")

@@ -2,16 +2,15 @@
 use eframe::egui;
 use egui::{Color32, RichText};
 
-pub const BG: Color32 = Color32::from_rgb(16, 17, 19);
-pub const PANEL: Color32 = Color32::from_rgb(35, 38, 41);
-pub const EDGE: Color32 = Color32::from_rgb(65, 69, 74);
+pub const BG: Color32 = Color32::from_rgb(16, 18, 20);
+pub const PANEL: Color32 = Color32::from_rgb(32, 36, 40);
+pub const EDGE: Color32 = Color32::from_rgb(65, 73, 80);
 pub const CYAN: Color32 = Color32::from_rgb(133, 226, 235);
 pub const MUTED: Color32 = Color32::from_rgb(180, 186, 192);
 
 #[cfg(target_os = "android")]
 pub const TEXT: Color32 = Color32::from_rgb(241, 244, 246);
 
-#[cfg(target_os = "android")]
 pub fn install_fonts(ctx: &egui::Context) {
     use std::sync::Arc;
     let mut fonts = egui::FontDefinitions::default();
@@ -40,10 +39,10 @@ pub fn install_fonts(ctx: &egui::Context) {
 }
 
 pub fn heading(title: &str, size: f32) -> RichText {
-    let text = RichText::new(title).size(size).strong();
-    #[cfg(target_os = "android")]
-    let text = text.family(egui::FontFamily::Name("Manrope Bold".into()));
-    text
+    RichText::new(title)
+        .size(size)
+        .strong()
+        .family(egui::FontFamily::Name("Manrope Bold".into()))
 }
 
 #[cfg(target_os = "android")]
@@ -53,14 +52,7 @@ pub fn power_emblem(ui: &mut egui::Ui) {
     let center = rect.center();
     let radius = size * 0.32;
     let painter = ui.painter();
-    for index in (0..12).rev() {
-        let falloff = 1.0 - index as f32 / 12.0;
-        painter.circle_filled(
-            center,
-            radius + index as f32 * 3.0,
-            Color32::from_rgba_unmultiplied(58, 187, 231, (falloff * 8.0) as u8),
-        );
-    }
+    painter.add(halo(center, size * 0.50));
     painter.add(
         egui::Shadow {
             offset: [3, 6],
@@ -98,6 +90,21 @@ pub fn power_emblem(ui: &mut egui::Ui) {
         ],
         egui::Stroke::new(2.6, CYAN),
     );
+}
+
+#[cfg(target_os = "android")]
+fn halo(center: egui::Pos2, radius: f32) -> egui::Shape {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, Color32::from_rgba_unmultiplied(65, 184, 221, 84));
+    for index in 0..40 {
+        let angle = index as f32 * std::f32::consts::TAU / 40.0;
+        mesh.colored_vertex(
+            center + egui::Vec2::angled(angle) * radius,
+            Color32::TRANSPARENT,
+        );
+        mesh.add_triangle(0, index + 1, (index + 1) % 40 + 1);
+    }
+    egui::Shape::mesh(mesh)
 }
 
 pub fn column(ui: &mut egui::Ui, max_width: f32, draw: impl FnOnce(&mut egui::Ui)) {
@@ -212,45 +219,172 @@ pub fn gradient(rect: egui::Rect, radius: f32, top: Color32, bottom: Color32) ->
 }
 
 pub fn button(ui: &mut egui::Ui, title: &str, enabled: bool, primary: bool) -> egui::Response {
-    let painter = ui.painter().clone();
-    let base = painter.add(egui::Shape::Noop);
-    let rim = painter.add(egui::Shape::Noop);
-    let text = if primary {
-        heading(title, 14.0).color(if enabled { CYAN } else { MUTED })
+    action_control(ui, title, enabled, primary, None)
+}
+
+fn action_control(
+    ui: &mut egui::Ui,
+    title: &str,
+    enabled: bool,
+    primary: bool,
+    icon: Option<Icon>,
+) -> egui::Response {
+    let enabled = enabled && ui.is_enabled();
+    let width = ui.available_width();
+    let left = if icon.is_some() { 54.0 } else { 16.0 };
+    let horizontal_inset = left + 16.0;
+    let label = if primary {
+        heading(title, 14.0)
     } else {
-        RichText::new(title)
+        RichText::new(title).size(14.0)
     };
-    let response = ui.add_enabled(
-        enabled,
-        egui::Button::new(text)
-            .frame(false)
-            .wrap()
-            .min_size(egui::vec2(ui.available_width(), 44.0)),
+    let label = egui::WidgetText::from(label).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Wrap),
+        (width - horizontal_inset).max(1.0),
+        egui::TextStyle::Button,
     );
-    let (top, bottom, edge) = if primary && enabled {
+    let height = (label.size().y + 22.0).max(49.0);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(width, height),
+        if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, title));
+    let color = if !enabled {
+        MUTED.gamma_multiply(0.7)
+    } else if primary {
+        CYAN
+    } else {
+        Color32::from_rgb(236, 241, 244)
+    };
+    let (top, bottom, rim) = if primary && enabled {
         (
-            Color32::from_rgb(42, 67, 75),
-            Color32::from_rgb(24, 41, 47),
-            Color32::from_rgb(70, 104, 114),
+            Color32::from_rgb(48, 71, 79),
+            Color32::from_rgb(25, 40, 46),
+            Color32::from_rgb(79, 116, 128),
+        )
+    } else {
+        (
+            Color32::from_rgb(45, 51, 56),
+            Color32::from_rgb(29, 32, 36),
+            EDGE,
+        )
+    };
+    bevel(ui, rect, 15, top, bottom, rim, &response);
+    if let Some(icon) = icon {
+        let center = egui::pos2(rect.left() + 27.0, rect.center().y);
+        let badge = egui::Rect::from_center_size(center, egui::Vec2::splat(29.0));
+        ui.painter().add(gradient(badge, 14.5, BG, PANEL));
+        draw_icon(ui.painter(), icon, center, color);
+    }
+    let position = egui::pos2(rect.left() + left, rect.center().y - label.size().y / 2.0);
+    let clip = ui
+        .clip_rect()
+        .intersect(rect.shrink2(egui::vec2(12.0, 5.0)));
+    ui.painter()
+        .with_clip_rect(clip)
+        .galley_with_override_text_color(position, label, color);
+    response
+}
+
+fn bevel(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    radius: u8,
+    top: Color32,
+    bottom: Color32,
+    edge: Color32,
+    response: &egui::Response,
+) {
+    let painter = ui.painter();
+    let tone = if response.is_pointer_button_down_on() {
+        0.76
+    } else if response.hovered() {
+        1.10
+    } else {
+        1.0
+    };
+    painter.add(
+        egui::Shadow {
+            offset: [0, 2],
+            blur: 5,
+            spread: 0,
+            color: Color32::from_black_alpha(72),
+        }
+        .as_shape(rect, radius),
+    );
+    painter.add(gradient(
+        rect,
+        f32::from(radius),
+        top.gamma_multiply(tone),
+        bottom,
+    ));
+    let edge = if response.has_focus() { CYAN } else { edge };
+    painter.rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(1.0, edge),
+        egui::StrokeKind::Inside,
+    );
+}
+
+pub fn options<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    items: &[(&str, T)],
+    max_columns: usize,
+) {
+    let gap = 5.0;
+    let width = ui.available_width();
+    let columns = ((width + gap) / 62.0).floor().max(1.0) as usize;
+    let columns = columns.min(max_columns);
+    let cell = (width - gap * (columns - 1) as f32) / columns as f32;
+    for chunk in items.chunks(columns) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for &(title, option) in chunk {
+                if option_control(ui, title, *value == option, cell).clicked() {
+                    *value = option;
+                }
+            }
+        });
+    }
+}
+
+fn option_control(ui: &mut egui::Ui, title: &str, selected: bool, width: f32) -> egui::Response {
+    let label = egui::WidgetText::from(heading(title, 12.0)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        (width - 12.0).max(1.0),
+        egui::TextStyle::Button,
+    );
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 44.0), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            selected,
+            title,
+        )
+    });
+    let (top, bottom, edge) = if selected {
+        (
+            Color32::from_rgb(42, 66, 76),
+            Color32::from_rgb(22, 38, 46),
+            Color32::from_rgb(84, 138, 150),
         )
     } else {
         (PANEL, BG, EDGE)
     };
-    let top = top.gamma_multiply(if response.is_pointer_button_down_on() {
-        0.8
-    } else {
-        1.0
-    });
-    painter.set(base, gradient(response.rect, 15.0, top, bottom));
-    painter.set(
-        rim,
-        egui::Shape::rect_stroke(
-            response.rect,
-            15,
-            egui::Stroke::new(1.0, edge),
-            egui::StrokeKind::Inside,
-        ),
-    );
+    bevel(ui, rect, 11, top, bottom, edge, &response);
+    let p = rect.center() - label.size() / 2.0;
+    ui.painter()
+        .with_clip_rect(ui.clip_rect().intersect(rect.shrink(3.0)))
+        .galley_with_override_text_color(p, label, if selected { CYAN } else { MUTED });
     response
 }
 
@@ -308,14 +442,16 @@ pub fn overlay_indicator(ui: &mut egui::Ui, active: bool) {
     });
 }
 
-#[cfg(target_os = "android")]
 #[derive(Clone, Copy)]
+#[cfg_attr(test, allow(dead_code))]
 pub enum Icon {
     Play,
     Link,
     Computer,
-    Gauge,
-    Bolt,
+    Dial,
+    Layers,
+    Sliders,
+    Grid,
 }
 
 #[cfg(target_os = "android")]
@@ -326,80 +462,123 @@ pub fn icon_button(
     enabled: bool,
     primary: bool,
 ) -> egui::Response {
-    ui.scope(|ui| {
-        ui.spacing_mut().button_padding.x = 35.0;
-        let response = button(ui, title, enabled, primary);
-        let center = egui::pos2(response.rect.left() + 19.0, response.rect.center().y);
-        let color = if primary && enabled { CYAN } else { MUTED };
-        let painter = ui.painter();
-        let stroke = egui::Stroke::new(1.5, color);
-        let path = |points: &[(f32, f32)]| {
+    action_control(ui, title, enabled, primary, Some(icon))
+}
+
+pub fn draw_icon(painter: &egui::Painter, icon: Icon, center: egui::Pos2, color: Color32) {
+    let stroke = egui::Stroke::new(1.55, color);
+    let point = |x, y| center + egui::vec2(x, y);
+    match icon {
+        Icon::Play => {
+            painter.add(egui::Shape::convex_polygon(
+                vec![point(-4.0, -7.0), point(7.0, 0.0), point(-4.0, 7.0)],
+                color,
+                egui::Stroke::NONE,
+            ));
+        }
+        Icon::Link => {
+            for x in [-4.0, 4.0] {
+                painter.rect_stroke(
+                    egui::Rect::from_center_size(point(x, 0.0), egui::vec2(10.0, 8.0)),
+                    4,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+            }
+            painter.line_segment([point(-3.0, 0.0), point(3.0, 0.0)], stroke);
+        }
+        Icon::Computer => {
+            painter.rect_stroke(
+                egui::Rect::from_center_size(point(0.0, -2.0), egui::vec2(16.0, 12.0)),
+                3,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment([point(0.0, 4.0), point(0.0, 7.0)], stroke);
+            painter.line_segment([point(-4.0, 7.0), point(4.0, 7.0)], stroke);
+        }
+        Icon::Dial => {
+            painter.circle_stroke(center, 8.0, stroke);
+            painter.line_segment([point(0.0, 1.0), point(4.5, -3.5)], stroke);
+            painter.circle_filled(point(0.0, 1.0), 1.8, color);
+        }
+        Icon::Layers => {
+            let diamond = [
+                point(0.0, -8.0),
+                point(9.0, -2.0),
+                point(0.0, 4.0),
+                point(-9.0, -2.0),
+                point(0.0, -8.0),
+            ];
+            painter.add(egui::Shape::line(diamond.to_vec(), stroke));
             painter.add(egui::Shape::line(
-                points
-                    .iter()
-                    .map(|&(x, y)| center + egui::vec2(x, y))
-                    .collect(),
+                vec![point(-8.0, 3.0), point(0.0, 8.0), point(8.0, 3.0)],
                 stroke,
             ));
-        };
-        match icon {
-            Icon::Play => path(&[(-4.0, -7.0), (7.0, 0.0), (-4.0, 7.0), (-4.0, -7.0)]),
-            Icon::Link => {
-                path(&[
-                    (-1.0, -4.0),
-                    (3.0, -8.0),
-                    (7.0, -8.0),
-                    (9.0, -5.0),
-                    (9.0, -2.0),
-                    (4.0, 3.0),
-                ]);
-                path(&[
-                    (1.0, 4.0),
-                    (-3.0, 8.0),
-                    (-7.0, 8.0),
-                    (-9.0, 5.0),
-                    (-9.0, 2.0),
-                    (-4.0, -3.0),
-                ]);
-                path(&[(-3.0, 3.0), (3.0, -3.0)]);
+        }
+        Icon::Sliders => {
+            for (x, y) in [(-6.0, -2.0), (0.0, 4.0), (6.0, 0.0)] {
+                painter.line_segment([point(x, -8.0), point(x, 8.0)], stroke);
+                painter.circle_filled(point(x, y), 2.4, color);
             }
-            Icon::Computer => {
+        }
+        Icon::Grid => {
+            for (x, y) in [(-4.5, -4.5), (4.5, -4.5), (-4.5, 4.5), (4.5, 4.5)] {
                 painter.rect_stroke(
-                    egui::Rect::from_center_size(
-                        center - egui::vec2(0.0, 2.0),
-                        egui::vec2(16.0, 12.0),
-                    ),
+                    egui::Rect::from_center_size(point(x, y), egui::Vec2::splat(6.5)),
                     2,
                     stroke,
                     egui::StrokeKind::Inside,
                 );
-                path(&[(0.0, 4.0), (0.0, 8.0)]);
-                path(&[(-4.0, 8.0), (4.0, 8.0)]);
             }
-            Icon::Gauge => {
-                let arc = (0..=16)
-                    .map(|index| {
-                        let angle =
-                            -std::f32::consts::PI + index as f32 / 16.0 * std::f32::consts::PI;
-                        center + egui::vec2(0.0, 4.0) + egui::Vec2::angled(angle) * 8.0
-                    })
-                    .collect();
-                painter.add(egui::Shape::line(arc, stroke));
-                path(&[(0.0, 4.0), (4.0, -1.0)]);
-            }
-            Icon::Bolt => path(&[
-                (2.0, -8.0),
-                (-6.0, 1.0),
-                (-1.0, 1.0),
-                (-2.0, 8.0),
-                (6.0, -1.0),
-                (1.0, -1.0),
-                (2.0, -8.0),
-            ]),
         }
-        response
-    })
-    .inner
+    }
+}
+
+pub fn tab(
+    ui: &mut egui::Ui,
+    title: &str,
+    icon: Icon,
+    width: f32,
+    selected: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 56.0), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            selected,
+            title,
+        )
+    });
+    let color = if selected { CYAN } else { MUTED };
+    let center = egui::pos2(rect.center().x, rect.top() + 18.0);
+    let badge = egui::Rect::from_center_size(center, egui::Vec2::splat(32.0));
+    if selected {
+        bevel(
+            ui,
+            badge,
+            16,
+            Color32::from_rgb(52, 77, 87),
+            Color32::from_rgb(27, 47, 54),
+            EDGE,
+            &response,
+        );
+    } else {
+        ui.painter().add(gradient(badge, 16.0, PANEL, BG));
+    }
+    draw_icon(ui.painter(), icon, center, color);
+    let label = egui::WidgetText::from(RichText::new(title).size(11.0)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        (width - 4.0).max(1.0),
+        egui::TextStyle::Button,
+    );
+    let pos = egui::pos2(rect.center().x - label.size().x / 2.0, rect.top() + 38.0);
+    ui.painter()
+        .with_clip_rect(ui.clip_rect().intersect(rect))
+        .galley_with_override_text_color(pos, label, color);
+    response
 }
 
 #[cfg(test)]
@@ -410,6 +589,7 @@ mod tests {
     fn cards_fit_phone_and_tablet_widths_with_long_content() {
         for width in [220.0, 280.0, 320.0, 390.0, 720.0, 1024.0] {
             let ctx = egui::Context::default();
+            install_fonts(&ctx);
             let _ = ctx.run(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 650.0))),
@@ -441,6 +621,74 @@ mod tests {
                     });
                 },
             );
+        }
+    }
+
+    #[test]
+    fn icons_labels_and_options_stay_inside_their_controls() {
+        let action_title = "Conectar pelo computador com um código de sessão";
+        for width in [220.0, 280.0, 320.0, 390.0, 600.0] {
+            let ctx = egui::Context::default();
+            install_fonts(&ctx);
+            let mut action_rect = egui::Rect::NOTHING;
+            let mut tab_rect = egui::Rect::NOTHING;
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 650.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        column(ui, 600.0, |ui| {
+                            card(ui, "Conexão", |ui| {
+                                action_rect =
+                                    action_control(ui, action_title, true, true, Some(Icon::Link))
+                                        .rect;
+                                options(
+                                    ui,
+                                    &mut 0,
+                                    &[
+                                        ("Padrão", 0),
+                                        ("30", 1),
+                                        ("45", 2),
+                                        ("60", 3),
+                                        ("90", 4),
+                                        ("120", 5),
+                                    ],
+                                    3,
+                                );
+                            });
+                            let cell = ui.available_width() / 4.0;
+                            tab_rect = tab(ui, "Monitor", Icon::Dial, cell, true).rect;
+                        });
+                    });
+                },
+            );
+            let mut count = 0;
+            for shape in output.shapes {
+                let egui::Shape::Text(text) = shape.shape else {
+                    continue;
+                };
+                match text.galley.text() {
+                    title if title == action_title => {
+                        assert!(text.pos.x >= action_rect.left() + 54.0);
+                        assert!(text.pos.x + text.galley.size().x <= action_rect.right() - 15.0);
+                        assert!(text.pos.y + text.galley.size().y <= action_rect.bottom() - 10.0);
+                        count += 1;
+                    }
+                    "Monitor" => {
+                        assert!(text.pos.y >= tab_rect.top() + 36.0);
+                        assert!(text.pos.x >= tab_rect.left());
+                        assert!(text.pos.x + text.galley.size().x <= tab_rect.right());
+                        count += 1;
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(count, 2);
         }
     }
 }
