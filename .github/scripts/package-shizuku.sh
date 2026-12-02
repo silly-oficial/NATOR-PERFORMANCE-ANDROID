@@ -11,10 +11,23 @@ mkdir -p "$work/aidl" "$work/classes" "$work/dex"
 fetch() {
     local name=$1 checksum=$2
     local artifact="$work/$name.aar"
-    curl -fsSL --retry 3 -o "$artifact" \
-      "https://repo.maven.apache.org/maven2/dev/rikka/shizuku/$name/13.1.5/$name-13.1.5.aar"
-    printf '%s  %s\n' "$checksum" "$artifact" | sha256sum --check -
-    unzip -p "$artifact" classes.jar > "$work/$name.jar"
+    local coordinate="dev/rikka/shizuku/$name/13.1.5/$name-13.1.5.aar"
+    local mirror
+    for mirror in \
+        https://repo.maven.apache.org/maven2 \
+        https://maven-central.storage-download.googleapis.com/maven2 \
+        https://repo1.maven.org/maven2
+    do
+        printf 'Baixando Shizuku %s de %s\n' "$name" "$mirror"
+        if curl -fsSL --connect-timeout 10 --max-time 30 -o "$artifact" "$mirror/$coordinate" &&
+            printf '%s  %s\n' "$checksum" "$artifact" | sha256sum --check -
+        then
+            unzip -p "$artifact" classes.jar > "$work/$name.jar"
+            return
+        fi
+    done
+    printf 'Falha ao obter uma cópia verificada de Shizuku %s.\n' "$name" >&2
+    return 1
 }
 
 fetch aidl 33fe7191cdd69fcb66d649264f3b0c47acb2f3d6343afc05b98dbbff6f221963
