@@ -13,6 +13,8 @@ pub enum Action {
     Mode(String, Mode),
     Custom(String, Scale, FrameLimit),
     RawPerformance(String),
+    EsDriver(String, EsDriver),
+    FixedRefresh(Option<u32>),
     Reset(String),
     Compile(String, bool),
     Refresh(bool),
@@ -28,6 +30,13 @@ pub enum Action {
     Sample(String),
     SampleUi(String),
     SampleLayers(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+pub enum EsDriver {
+    Angle,
+    Native,
+    Restore,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]

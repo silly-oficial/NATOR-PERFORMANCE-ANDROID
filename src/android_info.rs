@@ -71,3 +71,12 @@ pub fn vitals(app: &AndroidApp) -> [String; 4] {
     })
     .unwrap_or_default()
 }
+
+pub fn maximum_refresh(app: &AndroidApp) -> Option<u32> {
+    let rate = activity_call(app, |env, activity| {
+        env.call_method(activity, "maximumRefreshCentihz", "()I", &[])?
+            .i()
+    })
+    .ok()?;
+    (3000..=54000).contains(&rate).then_some(rate as u32)
+}

@@ -39,6 +39,13 @@ O APK de debug usa uma chave de desenvolvimento. Para atualizar uma instalação
 - Se usar a ponte do computador, atualize o repositório e reinicie `nator-adb` para que reconheça os comandos novos.
 - Referências para os ajustes de suspensão e RAM. [Hail](https://github.com/aistra0528/Hail) · [Gerenciamento de memória do Android](https://developer.android.com/topic/performance/memory-management)
 
+
+### Driver gráfico e taxa de atualização
+
+- **Turbo → Driver gráfico do jogo** oferece ANGLE ou OpenGL ES nativo para o jogo selecionado. O app verifica se há ANGLE de sistema e suporte a Vulkan, mantém as escolhas dos demais apps e permite restaurar a seleção anterior. Reabra o jogo para carregar o driver escolhido. ANGLE traduz OpenGL ES para Vulkan, e o resultado de desempenho depende do aparelho e do jogo.
+- **Turbo → Fixar maior taxa suportada** detecta a taxa máxima para a resolução ativa e solicita esse valor como mínimo e máximo ao Android. **Restaurar faixa de Hz salva** recupera ambos os valores. As políticas de energia e temperatura ainda podem ajustar a taxa efetiva.
+- Referências. [Seleção de driver ANGLE no Android](https://github.com/google/angle/blob/main/doc/DevSetupAndroid.md#angle-driver-choices) · [Política de taxa da tela no AOSP](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/services/core/java/com/android/server/display/mode/DisplayModeDirector.java)
+
 Perfis e intervenções dependem da versão do Android, da ROM e de como o jogo implementa o Game Mode. Alterações via ADB não eliminam pausas causadas por geração de chunks, shaders, I/O, rede ou temperatura. O overlay deixa de funcionar se o Android encerrar o processo.
 
 - [Android Game Mode](https://developer.android.com/games/optimize/adpf/gamemode/about)

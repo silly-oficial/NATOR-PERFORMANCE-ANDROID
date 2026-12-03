@@ -1,4 +1,4 @@
-use crate::{memory_watch::MemoryWatch, BackgroundApp, BackgroundChange, ScreenSize};
+use crate::{memory_watch::MemoryWatch, BackgroundApp, BackgroundChange, EsDriver, ScreenSize};
 use crate::{
     overlay, shizuku, valid_token, Action, FrameLimit, Mode, Reply, Request, Scale, MAX_RESPONSE,
     MINECRAFT, PORT,
@@ -576,7 +576,8 @@ impl Nator {
         let icon = match &action {
             Action::Games => Icon::Grid,
             Action::Mode(..) | Action::Custom(..) | Action::Animations(..) => Icon::Sliders,
-            Action::Refresh(..) => Icon::Computer,
+            Action::Refresh(..) | Action::FixedRefresh(..) => Icon::Computer,
+            Action::EsDriver(..) => Icon::Layers,
             Action::Temperature | Action::Diagnose(..) => Icon::Dial,
             Action::Restart(..) | Action::Launch(..) => Icon::Play,
             _ => Icon::Layers,
@@ -866,7 +867,43 @@ impl Nator {
             self.action(ui, "Reabrir jogo", Action::Restart(self.game.clone()));
             self.action(ui, "Restaurar jogo", Action::Reset(self.game.clone()));
         });
+        card(ui, "Driver gráfico do jogo", |ui| {
+            ui.label(RichText::new("Em ROMs compatíveis, ANGLE executa OpenGL ES sobre Vulkan. Reabra o jogo após trocar o driver e compare no Monitor.").color(MUTED));
+            self.action(
+                ui,
+                "Testar ANGLE · OpenGL ES sobre Vulkan",
+                Action::EsDriver(self.game.clone(), EsDriver::Angle),
+            );
+            self.action(
+                ui,
+                "Usar OpenGL ES nativo",
+                Action::EsDriver(self.game.clone(), EsDriver::Native),
+            );
+            self.action(
+                ui,
+                "Restaurar driver anterior",
+                Action::EsDriver(self.game.clone(), EsDriver::Restore),
+            );
+            self.action(
+                ui,
+                "Reabrir jogo para testar",
+                Action::Restart(self.game.clone()),
+            );
+        });
         card(ui, "Tela", |ui| {
+            ui.label(RichText::new("A maior taxa nativa da tela pode reduzir as trocas de Hz. O efeito no FPS depende do jogo e das políticas do Android.").color(MUTED));
+            if button(ui, "Fixar maior taxa suportada", self.task.is_none(), true).clicked() {
+                if let Some(rate) = android_info::maximum_refresh(&self.app) {
+                    self.submit(ui.ctx(), Action::FixedRefresh(Some(rate)));
+                } else {
+                    self.report = "Android não informou os modos de atualização da tela.".into();
+                }
+            }
+            self.action(
+                ui,
+                "Restaurar faixa de Hz salva",
+                Action::FixedRefresh(None),
+            );
             self.action(ui, "Solicitar 120 Hz", Action::Refresh(true));
             self.action(ui, "Restaurar taxa", Action::Refresh(false));
             ui.add_space(6.0);

@@ -1,3 +1,4 @@
+mod graphics_tuning;
 mod optimization;
 
 use crate::{valid_package, Action, FrameLimit, Mode, Scale};
@@ -81,16 +82,30 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
             FrameLimit::F90 => "90",
             FrameLimit::F120 => "120",
         };
-        self.shell(&[
-            "cmd",
-            "game",
-            "set",
-            "--downscale",
-            scale,
-            "--fps",
-            fps,
-            game,
-        ])?;
+        let set = |fps: &str| {
+            self.shell(&[
+                "cmd",
+                "game",
+                "set",
+                "--downscale",
+                scale,
+                "--fps",
+                fps,
+                game,
+            ])
+        };
+        match set(fps) {
+            Err(error)
+                if limit == FrameLimit::Default
+                    && error.to_ascii_lowercase().contains("invalid frame rate") =>
+            {
+                // Android 15 changed this option to accept integers only.
+                set("0")?;
+            }
+            result => {
+                result?;
+            }
+        }
         self.shell(&["cmd", "game", "mode", "custom", game])?;
         self.shell(&["cmd", "game", "list-configs", game])
     }
@@ -140,6 +155,7 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
             | Action::Mode(p, _)
             | Action::Custom(p, _, _)
             | Action::RawPerformance(p)
+            | Action::EsDriver(p, _)
             | Action::Reset(p)
             | Action::Compile(p, _)
             | Action::Diagnose(p)
@@ -159,6 +175,8 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
             Action::AutoTrim(game) => self.trim_under_pressure(&game),
             Action::AutoTrimMax(game) => self.trim_maximum(&game),
             Action::RawPerformance(game) => self.raw_performance(&game),
+            Action::EsDriver(game, driver) => self.es_driver(&game, driver),
+            Action::FixedRefresh(rate) => self.fixed_refresh(rate),
             Action::DisplaySize(preset) => self.screen_size(preset),
             Action::BackgroundApps(game) => self.background_apps(&game),
             Action::BackgroundApp(game, package, change) => {
@@ -218,7 +236,12 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
             Action::Compile(game, false) => {
                 self.shell(&["cmd", "package", "compile", "--reset", &game])
             }
-            Action::Refresh(active) => self.setting("peak_refresh_rate", "120.0", active),
+            Action::Refresh(active) => {
+                if self.backup.join(graphics_tuning::REFRESH_BACKUP).exists() {
+                    return Err("Restaure primeiro a faixa de Hz fixada no painel de tela.".into());
+                }
+                self.setting("peak_refresh_rate", "120.0", active)
+            }
             Action::Animations(active) => self.animations(active),
             Action::TrimBackground => self
                 .shell(&["am", "kill-all"])
@@ -456,6 +479,25 @@ mod tests {
             active,
             &valid.replace("Scaling:0.5", "Scaling:0.7")
         ));
+    }
+
+    #[test]
+    fn no_extra_limit_supports_the_android_15_integer_syntax() {
+        let device = Device::new(PathBuf::new(), |args: &[&str]| match args {
+            ["cmd", "game", "set", "--downscale", "0.5", "--fps", "disable", "com.game"] => {
+                Err("Invalid frame rate: 'disable'".into())
+            }
+            ["cmd", "game", "set", "--downscale", "0.5", "--fps", "0", "com.game"]
+            | ["cmd", "game", "mode", "custom", "com.game"] => Ok(String::new()),
+            ["cmd", "game", "list-configs", "com.game"] => Ok("Android accepted 0".into()),
+            _ => panic!("Unexpected command: {args:?}"),
+        });
+        assert_eq!(
+            device
+                .graphics("com.game", Scale::Lowest, FrameLimit::Default)
+                .as_deref(),
+            Ok("Android accepted 0")
+        );
     }
 
     #[test]

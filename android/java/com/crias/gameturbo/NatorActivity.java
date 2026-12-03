@@ -137,6 +137,19 @@ public final class NatorActivity extends NativeActivity {
         }
     }
 
+    public int maximumRefreshCentihz() {
+        android.view.Display display = getWindowManager().getDefaultDisplay();
+        android.view.Display.Mode active = display.getMode();
+        float max = 0;
+        for (android.view.Display.Mode mode : display.getSupportedModes()) {
+            if (mode.getPhysicalWidth() == active.getPhysicalWidth()
+                    && mode.getPhysicalHeight() == active.getPhysicalHeight()) {
+                max = Math.max(max, mode.getRefreshRate());
+            }
+        }
+        return Math.round(max * 100);
+    }
+
     public String[] deviceVitals() {
         android.content.Intent battery = registerReceiver(null,
                 new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED));
