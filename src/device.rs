@@ -92,24 +92,16 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
     }
 
     fn sample(&self, game: &str) -> ResultText {
-        let layers = self.shell(&["dumpsys", "SurfaceFlinger", "--list"])?;
-        let prefix_match = |name: &&str| {
-            name.match_indices(game).any(|(start, package)| {
-                let end = start + package.len();
-                let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
-                !name[..start].ends_with(word)
-                    && !name[end..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-            })
-        };
+        let layers = self.shell(&["dumpsys", "-t", "1", "SurfaceFlinger", "--list"])?;
         let mut best = None::<(u64, f64)>;
         for layer in layers
             .lines()
-            .filter(|name| name.starts_with("SurfaceView"))
-            .filter(prefix_match)
-            .take(8)
+            .filter(|name| name.contains("SurfaceView"))
+            .filter(|name| game_surface(name, game))
+            .take(4)
         {
-            let raw = self.shell(&["dumpsys", "SurfaceFlinger", "--latency", layer])?;
-            if let Some(sample) = frame_sample(&raw) {
+            let raw = self.shell(&["dumpsys", "-t", "1", "SurfaceFlinger", "--latency", layer]);
+            if let Some(sample) = raw.ok().as_deref().and_then(frame_sample) {
                 if best.is_none_or(|b| sample.0 > b.0) {
                     best = Some(sample);
                 }
@@ -128,7 +120,9 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
             | Action::Reset(p)
             | Action::Compile(p, _)
             | Action::Diagnose(p)
-            | Action::Sample(p) => Some(p),
+            | Action::Sample(p)
+            | Action::SampleUi(p)
+            | Action::SampleLayers(p) => Some(p),
             _ => None,
         };
         if package.is_some_and(|name| !valid_package(name)) {
@@ -217,6 +211,23 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
                 ))
             }
             Action::Sample(game) => self.sample(&game),
+            Action::SampleLayers(game) => {
+                let raw = self.shell(&[
+                    "dumpsys",
+                    "-t",
+                    "2",
+                    "SurfaceFlinger",
+                    "--timestats",
+                    "-dump",
+                ])?;
+                serde_json::to_string(&layer_counts(&raw, &game)).map_err(|error| error.to_string())
+            }
+            Action::SampleUi(game) => {
+                let raw = self.shell(&["dumpsys", "-t", "2", "gfxinfo", &game, "framestats"])?;
+                ui_frame_sample(&raw)
+                    .map(|(time, fps)| format!("{time} {fps:.1}"))
+                    .ok_or_else(|| "Sem quadros recentes da interface Android.".into())
+            }
         }
     }
 
@@ -277,11 +288,72 @@ fn valid_setting(value: &str) -> bool {
             && value.parse::<f32>().is_ok_and(f32::is_finite))
 }
 
+fn game_surface(name: &str, package: &str) -> bool {
+    name.contains("SurfaceView")
+        && name.match_indices(package).any(|(start, _)| {
+            let end = start + package.len();
+            let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
+            !name[..start].ends_with(word) && !name[end..].starts_with(word)
+        })
+}
+
+fn layer_counts(raw: &str, game: &str) -> std::collections::BTreeMap<String, u64> {
+    let mut counts = std::collections::BTreeMap::new();
+    let mut layer = None;
+    for line in raw.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix("layerName = ") {
+            layer = game_surface(name, game).then_some(name);
+        } else if let Some(total) = line.strip_prefix("totalFrames = ") {
+            if let (Some(name), Ok(total)) = (layer.take(), total.parse::<u64>()) {
+                let count = counts.entry(name.to_owned()).or_insert(0);
+                *count = (*count).max(total);
+            }
+        }
+    }
+    counts
+}
+
 fn frame_sample(raw: &str) -> Option<(u64, f64)> {
-    let mut times: Vec<u64> = raw
+    let times = raw
         .lines()
         .skip(1)
-        .filter_map(|line| line.split_whitespace().nth(1)?.parse().ok())
+        .filter_map(|line| line.split_whitespace().nth(1)?.parse().ok());
+    rate_for_timestamps(times)
+}
+
+fn ui_frame_sample(raw: &str) -> Option<(u64, f64)> {
+    // gfxinfo records HWUI, not the game's Vulkan/OpenGL surface.
+    raw.split("---PROFILEDATA---")
+        .filter_map(|section| {
+            let mut lines = section.trim().lines();
+            let header = lines.next()?;
+            if !header.starts_with("Flags,") {
+                return None;
+            }
+            let (present, complete) = (
+                header
+                    .split(',')
+                    .position(|column| column == "IntendedVsync")?,
+                header
+                    .split(',')
+                    .position(|column| column == "FrameCompleted")?,
+            );
+            rate_for_timestamps(lines.filter_map(|line| {
+                let mut columns = line.split(',');
+                if columns.next()? != "0" {
+                    return None;
+                }
+                let timestamp: u64 = columns.clone().nth(present.checked_sub(1)?)?.parse().ok()?;
+                let finished: u64 = columns.nth(complete.checked_sub(1)?)?.parse().ok()?;
+                (finished >= timestamp && finished < i64::MAX as u64).then_some(timestamp)
+            }))
+        })
+        .max_by_key(|(time, _)| *time)
+}
+
+fn rate_for_timestamps(timestamps: impl IntoIterator<Item = u64>) -> Option<(u64, f64)> {
+    let mut times: Vec<_> = timestamps
+        .into_iter()
         .filter(|&t| t > 0 && t < i64::MAX as u64)
         .collect();
     times.sort_unstable();
@@ -308,6 +380,22 @@ mod tests {
         let input = "16666666\n1 100000000 1\n2 150000000 2\n3 200000000 3\n4 200000000 4\n5 9223372036854775807 5";
         assert_eq!(frame_sample(input), Some((200000000, 20.0)));
         assert_eq!(frame_sample("16666666\n0 0 0"), None);
+    }
+
+    #[test]
+    fn presentation_counts_exclude_other_packages_and_non_game_windows() {
+        let input = "totalFrames = 1000\nlayerName = SurfaceView[com.game/.Main]#99\npackageName = com.game\ntotalFrames = 240\nlayerName = SurfaceView[com.game.plus/.Main]#99\ntotalFrames = 440\nlayerName = com.game/.Dialog\ntotalFrames = 5";
+        let counts = layer_counts(input, "com.game");
+        assert_eq!(
+            counts.into_iter().collect::<Vec<_>>(),
+            vec![("SurfaceView[com.game/.Main]#99".into(), 240)]
+        );
+    }
+
+    #[test]
+    fn hwui_counts_only_completed_frames_from_one_window() {
+        let stats = "other data\n---PROFILEDATA---\nFlags,IntendedVsync,FrameCompleted,\n0,100000000,105000000,\n0,150000000,155000000,\n0,200000000,205000000,\n0,250000000,9223372036854775807,\n1,300000000,305000000,\n---PROFILEDATA---";
+        assert_eq!(ui_frame_sample(stats), Some((200000000, 20.0)));
     }
 
     #[test]

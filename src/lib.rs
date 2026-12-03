@@ -20,6 +20,8 @@ pub enum Action {
     Temperature,
     Diagnose(String),
     Sample(String),
+    SampleUi(String),
+    SampleLayers(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -83,3 +85,6 @@ pub mod device;
 
 #[cfg(target_os = "android")]
 mod shizuku;
+
+#[cfg(target_os = "android")]
+mod android_info;

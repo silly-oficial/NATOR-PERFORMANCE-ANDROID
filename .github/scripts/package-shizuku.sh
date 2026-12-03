@@ -73,6 +73,9 @@ activity.set(f"{{{namespace}}}name", ".NatorActivity")
 ET.SubElement(manifest, "uses-permission", android(name="moe.shizuku.manager.permission.API_V23"))
 queries = ET.SubElement(manifest, "queries")
 ET.SubElement(queries, "package", android(name="moe.shizuku.privileged.api"))
+launcher = ET.SubElement(queries, "intent")
+ET.SubElement(launcher, "action", android(name="android.intent.action.MAIN"))
+ET.SubElement(launcher, "category", android(name="android.intent.category.LAUNCHER"))
 ET.SubElement(application, "meta-data", android(name="moe.shizuku.client.V3_SUPPORT", value="true"))
 ET.SubElement(application, "provider", android(
     name="rikka.shizuku.ShizukuProvider",

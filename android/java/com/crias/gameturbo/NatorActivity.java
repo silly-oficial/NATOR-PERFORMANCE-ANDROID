@@ -116,6 +116,45 @@ public final class NatorActivity extends NativeActivity {
         }
     }
 
+    public Object[] gameInfo(String packageName) {
+        try {
+            PackageManager manager = getPackageManager();
+            android.content.pm.ApplicationInfo app = manager.getApplicationInfo(packageName, 0);
+            android.graphics.drawable.Drawable icon = manager.getApplicationIcon(app);
+            android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(96, 96,
+                    android.graphics.Bitmap.Config.ARGB_8888);
+            try {
+                icon.setBounds(0, 0, 96, 96);
+                icon.draw(new android.graphics.Canvas(bitmap));
+                java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bytes);
+                return new Object[]{manager.getApplicationLabel(app).toString(), bytes.toByteArray()};
+            } finally {
+                bitmap.recycle();
+            }
+        } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    public String[] deviceVitals() {
+        android.content.Intent battery = registerReceiver(null,
+                new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED));
+        String temperature = "";
+        String charge = "";
+        if (battery != null && battery.getBooleanExtra(android.os.BatteryManager.EXTRA_PRESENT, false)) {
+            int raw = battery.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE);
+            if (raw != Integer.MIN_VALUE) temperature = String.format(java.util.Locale.ROOT, "%.1f °C", raw / 10.0);
+            int level = battery.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1);
+            int scale = battery.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1);
+            if (level >= 0 && scale > 0) charge = Math.round(100f * level / scale) + "%";
+        }
+        android.view.Display display = getWindowManager().getDefaultDisplay();
+        float hz = display.getRefreshRate();
+        String refresh = hz > 0 ? Math.round(hz) + " Hz" : "";
+        return new String[]{temperature, charge, refresh, android.os.Build.VERSION.RELEASE};
+    }
+
     @Override protected void onDestroy() {
         Shizuku.removeRequestPermissionResultListener(permission);
         Shizuku.removeBinderDeadListener(died);

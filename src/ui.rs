@@ -45,66 +45,55 @@ pub fn heading(title: &str, size: f32) -> RichText {
         .family(egui::FontFamily::Name("Manrope Bold".into()))
 }
 
-#[cfg(target_os = "android")]
-pub fn power_emblem(ui: &mut egui::Ui) {
-    let size = ui.available_width().min(145.0);
-    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
-    let center = rect.center();
-    let radius = size * 0.32;
-    let painter = ui.painter();
-    painter.add(halo(center, size * 0.50));
-    painter.add(
-        egui::Shadow {
-            offset: [3, 6],
-            blur: 17,
-            spread: 3,
-            color: Color32::from_black_alpha(185),
+pub fn touch_scroll(ui: &mut egui::Ui, salt: u8, contents: impl FnOnce(&mut egui::Ui)) {
+    // Track drags from the entire viewport, including touches that begin on buttons.
+    let id = ui.make_persistent_id(egui::Id::new(salt));
+    let velocity_id = id.with("touch-velocity");
+    let viewport = ui.available_rect_before_wrap();
+    let (pressed, down, dragging, delta, speed, dt) = ui.input(|input| {
+        let pointer = &input.pointer;
+        (
+            pointer.any_pressed(),
+            pointer.primary_down(),
+            pointer.is_decidedly_dragging()
+                && pointer.press_origin().is_some_and(|p| viewport.contains(p)),
+            pointer.delta().y,
+            pointer.velocity().y,
+            input.stable_dt.clamp(0.0, 0.05),
+        )
+    });
+    let mut velocity = ui
+        .ctx()
+        .data(|data| data.get_temp::<f32>(velocity_id))
+        .unwrap_or_default();
+    let movement = if down {
+        if dragging {
+            velocity = speed.clamp(-3500.0, 3500.0);
+            delta * 1.12
+        } else {
+            velocity = 0.0;
+            0.0
         }
-        .as_shape(
-            egui::Rect::from_center_size(center, egui::Vec2::splat(2.0 * radius)),
-            radius as u8,
-        ),
-    );
-    painter.add(gradient(
-        egui::Rect::from_center_size(center, egui::Vec2::splat(2.0 * radius)),
-        radius,
-        Color32::from_rgb(55, 63, 69),
-        Color32::from_rgb(18, 21, 23),
-    ));
-    painter.circle_stroke(
-        center,
-        radius,
-        egui::Stroke::new(1.0, Color32::from_rgb(70, 82, 88)),
-    );
-    let arc = (0..38)
-        .map(|step| {
-            let angle = -0.95 + step as f32 * 5.04 / 37.0;
-            center + egui::Vec2::angled(angle) * (radius * 0.32)
-        })
-        .collect();
-    painter.add(egui::Shape::line(arc, egui::Stroke::new(2.6, CYAN)));
-    painter.line_segment(
-        [
-            center - egui::vec2(0.0, 19.0),
-            center - egui::vec2(0.0, 3.0),
-        ],
-        egui::Stroke::new(2.6, CYAN),
-    );
-}
-
-#[cfg(target_os = "android")]
-fn halo(center: egui::Pos2, radius: f32) -> egui::Shape {
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(center, Color32::from_rgba_unmultiplied(65, 184, 221, 84));
-    for index in 0..40 {
-        let angle = index as f32 * std::f32::consts::TAU / 40.0;
-        mesh.colored_vertex(
-            center + egui::Vec2::angled(angle) * radius,
-            Color32::TRANSPARENT,
-        );
-        mesh.add_triangle(0, index + 1, (index + 1) % 40 + 1);
+    } else if !pressed && velocity.abs() > 20.0 {
+        velocity *= (-5.2 * dt).exp();
+        ui.ctx().request_repaint();
+        velocity * dt
+    } else {
+        velocity = 0.0;
+        0.0
+    };
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(velocity_id, velocity));
+    let mut area = egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .id_salt(salt)
+        .drag_to_scroll(false);
+    if movement != 0.0 {
+        let offset =
+            egui::scroll_area::State::load(ui.ctx(), id).map_or(0.0, |state| state.offset.y);
+        area = area.vertical_scroll_offset((offset - movement).max(0.0));
     }
-    egui::Shape::mesh(mesh)
+    area.show(ui, contents);
 }
 
 pub fn column(ui: &mut egui::Ui, max_width: f32, draw: impl FnOnce(&mut egui::Ui)) {
@@ -389,7 +378,20 @@ fn option_control(ui: &mut egui::Ui, title: &str, selected: bool, width: f32) ->
 }
 
 #[cfg(target_os = "android")]
-pub fn overlay_indicator(ui: &mut egui::Ui, active: bool) {
+pub fn overlay_indicator(ui: &mut egui::Ui, measurement: Option<crate::overlay::Measurement>) {
+    use crate::overlay::Measurement;
+    let active = matches!(measurement, Some(Measurement::Game(_)));
+    let number = match measurement {
+        Some(Measurement::Game(value) | Measurement::Interface(value)) => format!("{value:.0}"),
+        _ => "—".into(),
+    };
+    let source = match measurement {
+        Some(Measurement::Game(_)) => "FPS do jogo",
+        Some(Measurement::Interface(_)) => "FPS da interface",
+        Some(Measurement::Waiting) => "Abra o jogo",
+        Some(Measurement::Unavailable) => "Sem dados",
+        None => "Desligado",
+    };
     let size = ui.available_width().min(156.0);
     ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
         let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
@@ -428,14 +430,14 @@ pub fn overlay_indicator(ui: &mut egui::Ui, active: bool) {
         painter.text(
             center - egui::vec2(0.0, 9.0),
             egui::Align2::CENTER_CENTER,
-            "FPS",
-            egui::FontId::proportional(21.0),
+            number,
+            egui::FontId::proportional(26.0),
             TEXT,
         );
         painter.text(
             center + egui::vec2(0.0, 14.0),
             egui::Align2::CENTER_CENTER,
-            if active { "Ligado" } else { "Desligado" },
+            source,
             egui::FontId::proportional(12.0),
             if active { CYAN } else { MUTED },
         );
@@ -690,5 +692,54 @@ mod tests {
             }
             assert_eq!(count, 2);
         }
+    }
+
+    #[test]
+    fn swiping_over_a_button_moves_the_page_without_activating_it() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let mut top = 0.0;
+        let mut clicked = false;
+        let start = egui::pos2(120.0, 35.0);
+        let end = egui::pos2(120.0, 10.0);
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut frame = |time, events| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(280.0, 300.0),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        touch_scroll(ui, 7, |ui| {
+                            let response = button(ui, "Abrir jogo", true, false);
+                            top = response.rect.top();
+                            clicked |= response.clicked();
+                            ui.add_space(800.0);
+                        });
+                    });
+                },
+            );
+            top
+        };
+        let initial = frame(0.0, vec![]);
+        frame(
+            0.02,
+            vec![egui::Event::PointerMoved(start), press(start, true)],
+        );
+        let moved = frame(0.04, vec![egui::Event::PointerMoved(end)]);
+        frame(0.06, vec![press(end, false)]);
+        assert!(moved < initial - 20.0);
+        assert!(!clicked);
     }
 }

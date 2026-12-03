@@ -38,11 +38,74 @@ enum Update {
     Stop,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Measurement {
+    Waiting,
+    Game(f32),
+    Interface(f32),
+    Unavailable,
+}
+
+impl Measurement {
+    pub fn label(self) -> String {
+        match self {
+            Self::Waiting => "Aguardando jogo".into(),
+            Self::Game(fps) => format!("{fps:.0} FPS"),
+            Self::Interface(fps) => format!("{fps:.0} FPS da interface"),
+            Self::Unavailable => "Sem dados de FPS".into(),
+        }
+    }
+}
+
+fn fresh_sample(result: Result<String, String>) -> Option<f32> {
+    let result = result.ok()?;
+    let (timestamp, rate) = result.split_once(' ')?;
+    let timestamp: u64 = timestamp.parse().ok()?;
+    let rate: f32 = rate.parse().ok()?;
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SurfaceFlinger and HWUI use the monotonic clock for frame timestamps.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) } != 0 {
+        return None;
+    }
+    let now = now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64;
+    (timestamp <= now && now - timestamp < 2_500_000_000 && rate.is_finite() && rate > 0.0)
+        .then_some(rate)
+}
+
+type Counts = std::collections::BTreeMap<String, u64>;
+
+fn counted_rate(
+    previous: &mut Option<(Instant, Counts)>,
+    response: Result<String, String>,
+) -> Option<f32> {
+    let counts: Counts = serde_json::from_str(&response.ok()?).ok()?;
+    let now = Instant::now();
+    let old = previous.take();
+    let rate = old.and_then(|(time, old)| {
+        let seconds = now.duration_since(time).as_secs_f32();
+        if !(0.7..=6.0).contains(&seconds) {
+            return None;
+        }
+        counts
+            .iter()
+            .filter_map(|(layer, &count)| count.checked_sub(*old.get(layer)?))
+            .max()
+            .filter(|&frames| frames >= 3)
+            .map(|frames| frames as f32 / seconds)
+    });
+    *previous = Some((now, counts));
+    rate
+}
+
 pub struct Overlay {
     cancelled: Arc<AtomicBool>,
     wake: UnixStream,
     updates: mpsc::Sender<Update>,
     errors: Receiver<String>,
+    measurement: Arc<Mutex<Measurement>>,
 }
 
 impl Drop for Overlay {
@@ -108,6 +171,9 @@ impl Overlay {
         let sample_cancelled = cancelled.clone();
         let app = app.clone();
         let game = game.to_owned();
+        let measurement = Arc::new(Mutex::new(Measurement::Waiting));
+        let worker_measurement = measurement.clone();
+        let worker_context = ctx.clone();
 
         std::thread::spawn(move || {
             if let Err(error) = show(vm, application, reader, pending) {
@@ -116,27 +182,38 @@ impl Overlay {
             }
         });
         std::thread::spawn(move || {
-            let mut previous = None;
-            let mut last_changed = Instant::now();
+            let started = Instant::now();
+            let mut layer_counts = None;
             while !sample_cancelled.load(Ordering::Acquire) {
-                let result = connection.request(&app, Action::Sample(game.clone()));
-                let label = match result {
-                    Ok(sample) => match sample.split_once(' ') {
-                        Some((timestamp, fps)) => {
-                            if previous.as_deref() != Some(timestamp) {
-                                previous = Some(timestamp.to_owned());
-                                last_changed = Instant::now();
-                            }
-                            if last_changed.elapsed() > Duration::from_secs(3) {
-                                "FPS: sem quadros novos".into()
-                            } else {
-                                format!("FPS: {fps}")
-                            }
-                        }
-                        None => "FPS: sem dados".into(),
-                    },
-                    Err(_) => "FPS: indisponível".into(),
+                let direct = fresh_sample(connection.request(&app, Action::Sample(game.clone())));
+                let status = if let Some(rate) = direct {
+                    layer_counts = None;
+                    Measurement::Game(rate)
+                } else if sample_cancelled.load(Ordering::Acquire) {
+                    break;
+                } else if let Some(rate) = counted_rate(
+                    &mut layer_counts,
+                    connection.request(&app, Action::SampleLayers(game.clone())),
+                ) {
+                    Measurement::Game(rate)
+                } else if sample_cancelled.load(Ordering::Acquire) {
+                    break;
+                } else if let Some(rate) =
+                    fresh_sample(connection.request(&app, Action::SampleUi(game.clone())))
+                {
+                    Measurement::Interface(rate)
+                } else if started.elapsed() < Duration::from_secs(4) {
+                    Measurement::Waiting
+                } else {
+                    Measurement::Unavailable
                 };
+                if let Ok(mut last) = worker_measurement.lock() {
+                    if *last != status {
+                        *last = status;
+                        worker_context.request_repaint();
+                    }
+                }
+                let label = status.label();
                 if sample_cancelled.load(Ordering::Acquire)
                     || sample_updates.send(Update::Label(label)).is_err()
                 {
@@ -151,7 +228,15 @@ impl Overlay {
             wake: writer,
             updates,
             errors,
+            measurement,
         }))
+    }
+
+    pub fn measurement(&self) -> Measurement {
+        self.measurement
+            .lock()
+            .map(|value| *value)
+            .unwrap_or(Measurement::Unavailable)
     }
 
     pub fn error(&self) -> Option<String> {

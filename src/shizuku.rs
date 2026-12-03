@@ -3,7 +3,7 @@ use android_activity::AndroidApp;
 use jni::objects::{JObject, JObjectArray, JString};
 use jni::{JNIEnv, JavaVM};
 
-fn activity_call<T>(
+pub(crate) fn activity_call<T>(
     app: &AndroidApp,
     call: impl FnOnce(&mut JNIEnv<'_>, &JObject<'_>) -> jni::errors::Result<T>,
 ) -> Result<T, String> {

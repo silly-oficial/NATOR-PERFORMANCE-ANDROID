@@ -6,11 +6,13 @@ use android_activity::AndroidApp;
 use eframe::egui::{self, Color32, RichText};
 use jni::objects::JObject;
 use jni::JavaVM;
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
+use crate::android_info::{self, GameInfo};
 use crate::ui::{
     button, card, column, gradient, overlay_indicator, spotlight, BG, CYAN, EDGE, MUTED, PANEL,
     TEXT,
@@ -23,7 +25,10 @@ fn pc_request(token: &str, action: Action) -> Result<String, String> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, PORT));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
         .map_err(|_| "Ponte ADB ausente. Execute nator-adb no computador.".to_owned())?;
-    let timeout = if matches!(action, Action::Sample(_) | Action::Status) {
+    let timeout = if matches!(
+        action,
+        Action::Sample(_) | Action::SampleUi(_) | Action::SampleLayers(_) | Action::Status
+    ) {
         6
     } else {
         60
@@ -108,7 +113,13 @@ enum Tab {
 struct Nator {
     app: AndroidApp,
     tab: Tab,
-    brand: Option<egui::TextureHandle>,
+    game_info: HashMap<String, GameInfo>,
+    picking_game: bool,
+    vitals: [String; 4],
+    next_vitals: Instant,
+    last_notice: String,
+    notice_until: Instant,
+    diagnostic: Option<String>,
     token: String,
     connection: Option<Connection>,
     use_pc: bool,
@@ -160,18 +171,6 @@ impl Nator {
                 .text_styles
                 .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
         });
-        let texture = |name, pixels| {
-            image::load_from_memory(pixels).ok().map(|image| {
-                let image = image.into_rgba8();
-                let size = [image.width() as usize, image.height() as usize];
-                ctx.load_texture(
-                    name,
-                    egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
-                    Default::default(),
-                )
-            })
-        };
-        let brand = texture("nator", include_bytes!("../res/drawable/nator_icon.png"));
         let game = app
             .internal_data_path()
             .and_then(|path| std::fs::read_to_string(path.join("game")).ok())
@@ -180,7 +179,13 @@ impl Nator {
         Self {
             app,
             tab: Tab::Home,
-            brand,
+            game_info: HashMap::new(),
+            picking_game: false,
+            vitals: Default::default(),
+            next_vitals: Instant::now(),
+            last_notice: String::new(),
+            notice_until: Instant::now(),
+            diagnostic: None,
             token: String::new(),
             connection: None,
             use_pc: false,
@@ -233,6 +238,7 @@ impl Nator {
         self.overlay = None;
         self.tab = Tab::Home;
         self.confirm_trim = false;
+        self.picking_game = false;
     }
 
     fn receive(&mut self, ctx: &egui::Context) {
@@ -250,11 +256,17 @@ impl Nator {
                         self.model = Some(result);
                         self.connection = Some(connection);
                         if !silent {
+                            self.next_vitals = Instant::now();
                             self.report.clear();
                         }
                     }
                 }
+                Ok(result) if matches!(action, Action::Diagnose(_)) => {
+                    self.diagnostic = Some(result);
+                    self.report.clear();
+                }
                 Ok(result) if matches!(action, Action::Games) => {
+                    self.game_info.clear();
                     self.games = result
                         .lines()
                         .filter(|name| crate::valid_package(name))
@@ -321,11 +333,11 @@ impl Nator {
     }
 
     fn connect_page(&mut self, ui: &mut egui::Ui) {
-        use crate::ui::{heading, icon_button, power_emblem, Icon};
+        use crate::ui::{heading, icon_button, Icon};
         ui.add_space((ui.available_height() * 0.07).clamp(12.0, 42.0));
         ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
             ui.label(RichText::new("NATOR PERFORMANCE").size(11.0).color(CYAN));
-            power_emblem(ui);
+            ui.add_space(14.0);
             ui.add(egui::Label::new(heading("Conectar ao Android", 29.0)).wrap());
             ui.add(
                 egui::Label::new(
@@ -514,52 +526,183 @@ impl Nator {
     }
 
     fn game_name(&self) -> &str {
-        if self.game == MINECRAFT {
-            "Minecraft"
-        } else {
-            &self.game
-        }
+        self.game_info
+            .get(&self.game)
+            .map_or(&self.game, |info| &info.name)
     }
 
     fn game_picker(&mut self, ui: &mut egui::Ui) {
-        let mut game = self.game.clone();
-        egui::ComboBox::from_id_salt("games")
-            .width((ui.available_width() - 24.0).max(24.0))
-            .truncate()
-            .selected_text(self.game_name())
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut game, MINECRAFT.to_owned(), "Minecraft");
-                for package in &self.games {
-                    if package != MINECRAFT {
-                        if ui
-                            .add(egui::Button::new(package).selected(game == *package).wrap())
-                            .clicked()
-                        {
-                            game = package.clone();
-                        }
-                    }
-                }
-            });
-        if game != self.game {
-            self.overlay = None;
-            self.game = game;
-            if let Some(path) = self.app.internal_data_path() {
-                if let Err(error) = std::fs::write(path.join("game"), &self.game) {
-                    self.report = format!("Não foi possível salvar a seleção: {error}");
-                }
+        let title = format!("Escolher jogo · {}", self.game_name());
+        if crate::ui::icon_button(ui, crate::ui::Icon::Grid, &title, true, false).clicked() {
+            self.picking_game = true;
+            if self.games.is_empty() {
+                self.submit(ui.ctx(), Action::Games);
             }
         }
-        self.action(ui, "Listar apps instalados", Action::Games);
+    }
+
+    fn select_game(&mut self, game: String) {
+        self.picking_game = false;
+        if self.game == game {
+            return;
+        }
+        self.overlay = None;
+        self.diagnostic = None;
+        self.game = game;
+        if let Some(path) = self.app.internal_data_path() {
+            if let Err(error) = std::fs::write(path.join("game"), &self.game) {
+                self.report = format!("Não foi possível salvar a seleção: {error}");
+            }
+        }
+    }
+
+    fn library(&mut self, ui: &mut egui::Ui) {
+        if button(ui, "Voltar", true, false).clicked() {
+            self.picking_game = false;
+        }
+        ui.label(crate::ui::heading("Biblioteca", 25.0));
+        if button(ui, "Atualizar apps instalados", self.task.is_none(), false).clicked() {
+            self.submit(ui.ctx(), Action::Games);
+        }
+        let mut entries = vec![self.game.clone()];
+        entries.extend(
+            self.games
+                .iter()
+                .filter(|name| **name != self.game)
+                .cloned(),
+        );
+        let width = ui.available_width();
+        for package in entries {
+            let selected = package == self.game;
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(width, 61.0), egui::Sense::click());
+            if !ui.is_rect_visible(rect) {
+                continue;
+            }
+            let game = self
+                .game_info
+                .entry(package.clone())
+                .or_insert_with(|| android_info::game(&self.app, ui.ctx(), &package));
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::SelectableLabel,
+                    true,
+                    selected,
+                    &game.name,
+                )
+            });
+            let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
+            painter.add(gradient(
+                rect,
+                15.0,
+                if selected {
+                    Color32::from_rgb(43, 66, 75)
+                } else {
+                    PANEL
+                },
+                BG,
+            ));
+            painter.rect_stroke(
+                rect,
+                15,
+                egui::Stroke::new(1.0, if selected { CYAN } else { EDGE }),
+                egui::StrokeKind::Inside,
+            );
+            let icon_rect = egui::Rect::from_center_size(
+                egui::pos2(rect.left() + 34.0, rect.center().y),
+                egui::Vec2::splat(40.0),
+            );
+            if let Some(icon) = &game.icon {
+                painter.image(
+                    icon.id(),
+                    icon_rect,
+                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            } else {
+                crate::ui::draw_icon(&painter, crate::ui::Icon::Layers, icon_rect.center(), MUTED);
+            }
+            for (label, y, size, color) in [
+                (&game.name, 12.0, 15.0, TEXT),
+                (&package, 34.0, 11.0, MUTED),
+            ] {
+                let text = egui::WidgetText::from(RichText::new(label).size(size)).into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Truncate),
+                    (width - 76.0).max(1.0),
+                    egui::TextStyle::Body,
+                );
+                painter.galley_with_override_text_color(
+                    rect.min + egui::vec2(63.0, y),
+                    text,
+                    color,
+                );
+            }
+            if response.clicked() {
+                self.select_game(package);
+                break;
+            }
+        }
+    }
+
+    fn diagnostics(&self, ui: &mut egui::Ui) {
+        card(ui, "Diagnóstico do aparelho", |ui| {
+            let tiles = [
+                ("Temperatura da bateria", &self.vitals[0]),
+                ("Carga da bateria", &self.vitals[1]),
+                ("Taxa da tela", &self.vitals[2]),
+                ("Android", &self.vitals[3]),
+            ];
+            let columns = if ui.available_width() < 195.0 { 1 } else { 2 };
+            for row in tiles.chunks(columns) {
+                let width = (ui.available_width() - 8.0 * (columns - 1) as f32) / columns as f32;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    for (name, value) in row {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(width, 65.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                egui::Frame::new()
+                                    .inner_margin(9)
+                                    .fill(BG)
+                                    .corner_radius(12)
+                                    .show(ui, |ui| {
+                                        ui.set_width((width - 18.0).max(1.0));
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(*name).size(11.0).color(MUTED),
+                                            )
+                                            .wrap(),
+                                        );
+                                        let value = if value.is_empty() { "—" } else { value };
+                                        ui.add(
+                                            egui::Label::new(
+                                                crate::ui::heading(value, 15.0).color(CYAN),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
+                            },
+                        );
+                    }
+                });
+            }
+        });
     }
 
     fn home(&mut self, ui: &mut egui::Ui) {
         use crate::ui::{heading, icon_button, Icon};
         spotlight(ui, "Jogo selecionado", |ui| {
             ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-                if let Some(brand) = &self.brand {
-                    let size = ui.available_width().min(104.0);
+                let icon = self
+                    .game_info
+                    .get(&self.game)
+                    .and_then(|game| game.icon.as_ref());
+                if let Some(icon) = icon {
+                    let size = ui.available_width().min(92.0);
                     ui.add(
-                        egui::Image::new((brand.id(), egui::Vec2::splat(size))).corner_radius(26),
+                        egui::Image::new((icon.id(), egui::Vec2::splat(size))).corner_radius(20),
                     );
                 }
                 ui.add(egui::Label::new(heading(self.game_name(), 24.0)).wrap());
@@ -567,8 +710,9 @@ impl Nator {
             if icon_button(ui, Icon::Play, "Abrir jogo", self.task.is_none(), true).clicked() {
                 self.submit(ui.ctx(), Action::Launch(self.game.clone()));
             }
+            self.game_picker(ui);
         });
-        card(ui, "Biblioteca", |ui| self.game_picker(ui));
+        self.diagnostics(ui);
         card(ui, "Acesso rápido", |ui| {
             if icon_button(ui, Icon::Sliders, "Perfis de jogo", true, false).clicked() {
                 self.tab = Tab::Turbo;
@@ -635,7 +779,8 @@ impl Nator {
 
     fn monitor(&mut self, ui: &mut egui::Ui) {
         spotlight(ui, "FPS no jogo", |ui| {
-            overlay_indicator(ui, self.overlay.is_some());
+            let measurement = self.overlay.as_ref().map(overlay::Overlay::measurement);
+            overlay_indicator(ui, measurement);
             ui.label(RichText::new("Estimativa de quadros apresentados pela camada do jogo. A disponibilidade depende da ROM.").color(MUTED));
             ui.label(RichText::new(self.game_name()).strong().color(CYAN));
             let label = if self.overlay.is_some() {
@@ -648,12 +793,16 @@ impl Nator {
             }
         });
         card(ui, "Diagnóstico", |ui| {
-            self.action(ui, "Temperatura da bateria", Action::Temperature);
             self.action(
                 ui,
                 "Configuração do jogo",
                 Action::Diagnose(self.game.clone()),
             );
+            if let Some(details) = &self.diagnostic {
+                egui::CollapsingHeader::new("Detalhes do perfil").show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(details).size(12.0).color(MUTED)).wrap());
+                });
+            }
         });
     }
 
@@ -856,6 +1005,7 @@ impl Nator {
                 ] {
                     if tab(ui, label, icon, width, self.tab == target).clicked() {
                         self.tab = target;
+                        self.picking_game = false;
                     }
                 }
             });
@@ -886,6 +1036,15 @@ impl Nator {
 impl eframe::App for Nator {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive(ctx);
+        if self.connection.is_some() {
+            self.game_info
+                .entry(self.game.clone())
+                .or_insert_with(|| android_info::game(&self.app, ctx, &self.game));
+            if self.tab == Tab::Home && Instant::now() >= self.next_vitals {
+                self.vitals = android_info::vitals(&self.app);
+                self.next_vitals = Instant::now() + Duration::from_secs(5);
+            }
+        }
         let safe = safe_insets(&self.app, ctx.pixels_per_point());
         let margin = if ctx.screen_rect().width() < 350.0 {
             10
@@ -914,10 +1073,7 @@ impl eframe::App for Nator {
                     ui.painter()
                         .add(gradient(rect, 0.0, Color32::from_rgb(37, 43, 47), BG));
                     column(ui, 460.0, |ui| {
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .id_salt("conectar")
-                            .show(ui, |ui| self.connect_page(ui));
+                        crate::ui::touch_scroll(ui, 5, |ui| self.connect_page(ui));
                     });
                 });
             return;
@@ -940,28 +1096,55 @@ impl eframe::App for Nator {
                 ui.painter()
                     .add(gradient(rect, 0.0, Color32::from_rgb(37, 43, 47), BG));
                 column(ui, 600.0, |ui| {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .id_salt(self.tab as u8)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 12.0;
-                            ui.add_space(10.0);
-                            if !self.report.is_empty() {
-                                egui::CollapsingHeader::new("Retorno do Android")
-                                    .default_open(true)
-                                    .show(ui, |ui| {
-                                        ui.label(RichText::new(&self.report).color(MUTED));
-                                    });
-                            }
+                    let id = if self.picking_game { 4 } else { self.tab as u8 };
+                    crate::ui::touch_scroll(ui, id, |ui| {
+                        ui.spacing_mut().item_spacing.y = 12.0;
+                        ui.add_space(10.0);
+                        if self.picking_game {
+                            self.library(ui);
+                        } else {
                             match self.tab {
                                 Tab::Home => self.home(ui),
                                 Tab::Turbo => self.turbo(ui),
                                 Tab::Monitor => self.monitor(ui),
                                 Tab::More => self.more(ui),
                             }
-                            ui.add_space(8.0);
-                        });
+                        }
+                        ui.add_space(12.0);
+                    });
                 });
             });
+        if self.last_notice != self.report {
+            self.last_notice.clone_from(&self.report);
+            self.notice_until = Instant::now() + Duration::from_secs(4);
+        }
+        if !self.report.is_empty() && Instant::now() < self.notice_until {
+            egui::Area::new("status-notice".into())
+                .anchor(
+                    egui::Align2::CENTER_BOTTOM,
+                    [0.0, -f32::from(safe.bottom) - 82.0],
+                )
+                .interactable(false)
+                .show(ctx, |ui| {
+                    let width = (ctx.screen_rect().width() - 32.0).clamp(120.0, 400.0);
+                    ui.set_max_width(width);
+                    egui::Frame::new()
+                        .fill(PANEL)
+                        .corner_radius(12)
+                        .inner_margin(10)
+                        .show(ui, |ui| {
+                            let first_line: String = self
+                                .report
+                                .lines()
+                                .next()
+                                .unwrap_or_default()
+                                .chars()
+                                .take(115)
+                                .collect();
+                            ui.add(egui::Label::new(RichText::new(first_line).size(12.0)).wrap());
+                        });
+                });
+            ctx.request_repaint_after(self.notice_until.saturating_duration_since(Instant::now()));
+        }
     }
 }
