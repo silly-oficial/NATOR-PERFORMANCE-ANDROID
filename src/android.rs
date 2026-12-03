@@ -1,3 +1,4 @@
+use crate::{memory_watch::MemoryWatch, BackgroundApp, BackgroundChange, ScreenSize};
 use crate::{
     overlay, shizuku, valid_token, Action, FrameLimit, Mode, Reply, Request, Scale, MAX_RESPONSE,
     MINECRAFT, PORT,
@@ -134,6 +135,12 @@ struct Nator {
     task: Option<Receiver<TaskResult>>,
     overlay: Option<overlay::Overlay>,
     confirm_trim: bool,
+    memory_watch: Option<MemoryWatch>,
+    memory_state: String,
+    screen_confirmation: Option<ScreenSize>,
+    background_apps: Vec<BackgroundApp>,
+    background_target: Option<String>,
+    background_confirmation: Option<BackgroundChange>,
 }
 
 impl Nator {
@@ -200,6 +207,12 @@ impl Nator {
             task: None,
             overlay: None,
             confirm_trim: false,
+            memory_watch: None,
+            memory_state: String::new(),
+            screen_confirmation: None,
+            background_apps: Vec::new(),
+            background_target: None,
+            background_confirmation: None,
         }
     }
 
@@ -239,6 +252,12 @@ impl Nator {
         self.tab = Tab::Home;
         self.confirm_trim = false;
         self.picking_game = false;
+        self.memory_watch = None;
+        self.memory_state.clear();
+        self.screen_confirmation = None;
+        self.background_apps.clear();
+        self.background_target = None;
+        self.background_confirmation = None;
     }
 
     fn receive(&mut self, ctx: &egui::Context) {
@@ -261,6 +280,20 @@ impl Nator {
                         }
                     }
                 }
+                Ok(result) if matches!(action, Action::BackgroundApps(_)) => {
+                    match serde_json::from_str::<Vec<BackgroundApp>>(&result) {
+                        Ok(apps) => {
+                            self.background_apps = apps;
+                            if self.background_target.as_ref().is_some_and(|target| {
+                                !self.background_apps.iter().any(|app| &app.package == target)
+                            }) { self.background_target = None; }
+                            self.report = if self.background_apps.is_empty() {
+                                "Nenhum app elegível encontrado.".into()
+                            } else { String::new() };
+                        }
+                        Err(_) => self.report = "A conexão não retornou a lista de apps. Atualize a ponte ADB, se estiver usando o computador.".into(),
+                    }
+                }
                 Ok(result) if matches!(action, Action::Diagnose(_)) => {
                     self.diagnostic = Some(result);
                     self.report.clear();
@@ -275,6 +308,15 @@ impl Nator {
                     self.report = format!("{} aplicativos disponíveis.", self.games.len());
                 }
                 Ok(result) => {
+                    if let Action::BackgroundApp(_, package, change) = &action {
+                        if let Some(app) = self.background_apps.iter_mut().find(|app| &app.package == package) {
+                            match change {
+                                BackgroundChange::Suspend => app.suspended = true,
+                                BackgroundChange::Resume => app.suspended = false,
+                                BackgroundChange::Stop => {}
+                            }
+                        }
+                    }
                     self.report = if result.is_empty() {
                         "Android aceitou o comando.".into()
                     } else {
@@ -286,6 +328,15 @@ impl Nator {
                         self.disconnect();
                     }
                     self.report = error;
+                }
+            }
+        }
+        if let Some(result) = self.memory_watch.as_ref().and_then(MemoryWatch::update) {
+            match result {
+                Ok(status) => self.memory_state = status,
+                Err(error) => {
+                    self.memory_watch = None;
+                    self.memory_state = format!("Monitor parado: {error}");
                 }
             }
         }
@@ -548,6 +599,11 @@ impl Nator {
         }
         self.overlay = None;
         self.diagnostic = None;
+        self.memory_watch = None;
+        self.memory_state.clear();
+        self.background_apps.clear();
+        self.background_target = None;
+        self.background_confirmation = None;
         self.game = game;
         if let Some(path) = self.app.internal_data_path() {
             if let Err(error) = std::fs::write(path.join("game"), &self.game) {
@@ -725,7 +781,13 @@ impl Nator {
 
     fn turbo(&mut self, ui: &mut egui::Ui) {
         card(ui, "Seu jogo", |ui| self.game_picker(ui));
-        card(ui, "Perfil do Android", |ui| {
+        card(ui, "Prioridade do jogo", |ui| {
+            ui.label(
+                RichText::new(
+                    "Potente solicita o modo de desempenho do Android para o jogo selecionado.",
+                )
+                .color(MUTED),
+            );
             for (label, mode) in [
                 ("Normal", Mode::Standard),
                 ("Potente", Mode::Performance),
@@ -735,7 +797,11 @@ impl Nator {
             }
         });
         card(ui, "Gráficos", |ui| {
-            ui.label(RichText::new("Reabra o jogo após aplicar os ajustes.").color(MUTED));
+            ui.label(RichText::new("Reabra o jogo após aplicar. O limite de FPS precisa ser suportado pelo Android e pelo jogo.").color(MUTED));
+            if button(ui, "Preparar perfil de fluidez · 60% e 60 FPS", true, false).clicked() {
+                self.scale = Scale::Lower;
+                self.fps = FrameLimit::F60;
+            }
             ui.label(crate::ui::heading("Resolução interna", 14.0));
             crate::ui::options(
                 ui,
@@ -745,8 +811,10 @@ impl Nator {
                     ("90%", Scale::High),
                     ("80%", Scale::Medium),
                     ("70%", Scale::Low),
+                    ("60%", Scale::Lower),
+                    ("50%", Scale::Lowest),
                 ],
-                4,
+                3,
             );
             ui.label(crate::ui::heading("Limite de FPS", 14.0));
             crate::ui::options(
@@ -774,6 +842,36 @@ impl Nator {
         card(ui, "Tela", |ui| {
             self.action(ui, "Solicitar 120 Hz", Action::Refresh(true));
             self.action(ui, "Restaurar taxa", Action::Refresh(false));
+            ui.add_space(6.0);
+            ui.label(crate::ui::heading("Resolução de toda a tela", 15.0));
+            ui.label(RichText::new("Reduz a área de renderização também fora do jogo. Restaure o ajuste nesta tela.").color(MUTED));
+            if let Some(preset) = self.screen_confirmation {
+                let percent = match preset {
+                    ScreenSize::Percent85 => "85%",
+                    ScreenSize::Percent75 => "75%",
+                    ScreenSize::Restore => unreachable!(),
+                };
+                ui.label(format!("Aplicar {percent} da resolução física da tela?"));
+                if button(ui, "Confirmar resolução", self.task.is_none(), true).clicked() {
+                    self.screen_confirmation = None;
+                    self.submit(ui.ctx(), Action::DisplaySize(preset));
+                }
+                if button(ui, "Cancelar", true, false).clicked() {
+                    self.screen_confirmation = None;
+                }
+            } else {
+                if button(ui, "Resolução da tela · 85%", self.task.is_none(), false).clicked() {
+                    self.screen_confirmation = Some(ScreenSize::Percent85);
+                }
+                if button(ui, "Resolução da tela · 75%", self.task.is_none(), false).clicked() {
+                    self.screen_confirmation = Some(ScreenSize::Percent75);
+                }
+                self.action(
+                    ui,
+                    "Restaurar resolução salva",
+                    Action::DisplaySize(ScreenSize::Restore),
+                );
+            }
         });
     }
 
@@ -806,6 +904,155 @@ impl Nator {
         });
     }
 
+    fn memory_tools(&mut self, ui: &mut egui::Ui) {
+        card(ui, "Memória durante o jogo", |ui| {
+            ui.label(RichText::new("A cada 90 s, verifica a RAM. Libera processos em cache se houver pressão de memória e o jogo selecionado estiver em primeiro plano.").color(MUTED));
+            if !self.memory_state.is_empty() {
+                ui.label(RichText::new(&self.memory_state).color(CYAN));
+            }
+            let label = if self.memory_watch.is_some() {
+                "Parar limpeza automática"
+            } else {
+                "Ativar limpeza automática"
+            };
+            if button(ui, label, true, self.memory_watch.is_none()).clicked() {
+                if self.memory_watch.take().is_some() {
+                    self.memory_state = "Limpeza automática desligada.".into();
+                } else if let Some(connection) = self.connection.clone() {
+                    self.memory_state = "Verificando RAM…".into();
+                    self.memory_watch = Some(MemoryWatch::start(
+                        self.app.clone(),
+                        connection,
+                        self.game.clone(),
+                        ui.ctx().clone(),
+                    ));
+                }
+            }
+            if self.confirm_trim {
+                ui.label("Aplicativos em cache podem precisar recarregar ao abrir novamente.");
+                if button(ui, "Confirmar limpeza manual", self.task.is_none(), true).clicked() {
+                    self.confirm_trim = false;
+                    self.submit(ui.ctx(), Action::TrimBackground);
+                }
+                if button(ui, "Cancelar", true, false).clicked() {
+                    self.confirm_trim = false;
+                }
+            } else if button(ui, "Liberar processos em cache", true, false).clicked() {
+                self.confirm_trim = true;
+            }
+        });
+    }
+
+    fn background_tools(&mut self, ui: &mut egui::Ui) {
+        card(ui, "Apps em segundo plano", |ui| {
+            ui.label(RichText::new("Encerre um app de cada vez ou suspenda sua abertura até reativá-lo. A suspensão pode interromper notificações.").color(MUTED));
+            self.action(
+                ui,
+                "Atualizar lista de apps",
+                Action::BackgroundApps(self.game.clone()),
+            );
+            if self.background_apps.is_empty() {
+                return;
+            }
+            let mut target = self.background_target.clone();
+            let label = target.as_deref().map_or("Selecionar app", |package| {
+                &self
+                    .game_info
+                    .entry(package.to_owned())
+                    .or_insert_with(|| android_info::game(&self.app, ui.ctx(), package))
+                    .name
+            });
+            egui::ComboBox::from_id_salt("background-apps")
+                .width((ui.available_width() - 24.0).max(24.0))
+                .height(300.0)
+                .truncate()
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    for app in &self.background_apps {
+                        let row = egui::Rect::from_min_size(
+                            ui.available_rect_before_wrap().min,
+                            egui::vec2(ui.available_width(), 44.0),
+                        );
+                        let name = if ui.is_rect_visible(row) {
+                            &self
+                                .game_info
+                                .entry(app.package.clone())
+                                .or_insert_with(|| {
+                                    android_info::game(&self.app, ui.ctx(), &app.package)
+                                })
+                                .name
+                        } else {
+                            &app.package
+                        };
+                        let name = if app.suspended {
+                            format!("{name} · suspenso")
+                        } else {
+                            name.to_owned()
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(name)
+                                    .truncate()
+                                    .selected(target.as_ref() == Some(&app.package)),
+                            )
+                            .clicked()
+                        {
+                            target = Some(app.package.clone());
+                        }
+                    }
+                });
+            if self.background_target != target {
+                self.background_confirmation = None;
+            }
+            self.background_target = target.clone();
+            let Some(package) = target else {
+                return;
+            };
+            let suspended = self
+                .background_apps
+                .iter()
+                .any(|app| app.package == package && app.suspended);
+            if let Some(change) = self.background_confirmation {
+                let name = &self
+                    .game_info
+                    .entry(package.clone())
+                    .or_insert_with(|| android_info::game(&self.app, ui.ctx(), &package))
+                    .name;
+                ui.label(format!(
+                    "{} {name}?",
+                    if change == BackgroundChange::Stop {
+                        "Encerrar"
+                    } else {
+                        "Suspender e encerrar"
+                    }
+                ));
+                if button(ui, "Confirmar", self.task.is_none(), true).clicked() {
+                    self.background_confirmation = None;
+                    self.submit(
+                        ui.ctx(),
+                        Action::BackgroundApp(self.game.clone(), package, change),
+                    );
+                }
+                if button(ui, "Cancelar", true, false).clicked() {
+                    self.background_confirmation = None;
+                }
+            } else if suspended {
+                self.action(
+                    ui,
+                    "Reativar app",
+                    Action::BackgroundApp(self.game.clone(), package, BackgroundChange::Resume),
+                );
+            } else {
+                if button(ui, "Encerrar app", self.task.is_none(), false).clicked() {
+                    self.background_confirmation = Some(BackgroundChange::Stop);
+                }
+                if button(ui, "Congelar app", self.task.is_none(), false).clicked() {
+                    self.background_confirmation = Some(BackgroundChange::Suspend);
+                }
+            }
+        });
+    }
+
     fn more(&mut self, ui: &mut egui::Ui) {
         if let Some(name) = self.connection.as_ref().map(Connection::name) {
             card(ui, "Conexão", |ui| {
@@ -819,6 +1066,8 @@ impl Nator {
                 }
             });
         }
+        self.memory_tools(ui);
+        self.background_tools(ui);
         card(ui, "Preparação do jogo", |ui| {
             ui.label(RichText::new("Compila código gerenciado pelo Android. A renderização nativa e os shaders dependem do jogo.").color(MUTED));
             self.action(
@@ -835,20 +1084,6 @@ impl Nator {
         card(ui, "Sistema", |ui| {
             self.action(ui, "Animações em 0,5×", Action::Animations(true));
             self.action(ui, "Restaurar animações", Action::Animations(false));
-            if self.confirm_trim {
-                ui.label("Aplicativos em cache podem precisar recarregar ao abrir novamente.");
-                ui.vertical(|ui| {
-                    if button(ui, "Cancelar", true, false).clicked() {
-                        self.confirm_trim = false;
-                    }
-                    if button(ui, "Confirmar limpeza", true, false).clicked() {
-                        self.confirm_trim = false;
-                        self.submit(ui.ctx(), Action::TrimBackground);
-                    }
-                });
-            } else if button(ui, "Liberar processos em cache", true, false).clicked() {
-                self.confirm_trim = true;
-            }
         });
     }
 }

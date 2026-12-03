@@ -1,3 +1,5 @@
+mod optimization;
+
 use crate::{valid_package, Action, FrameLimit, Mode, Scale};
 use std::path::PathBuf;
 
@@ -68,6 +70,8 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
             Scale::High => "0.9",
             Scale::Medium => "0.8",
             Scale::Low => "0.7",
+            Scale::Lower => "0.6",
+            Scale::Lowest => "0.5",
         };
         let fps = match limit {
             FrameLimit::Default => "disable",
@@ -122,13 +126,25 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
             | Action::Diagnose(p)
             | Action::Sample(p)
             | Action::SampleUi(p)
-            | Action::SampleLayers(p) => Some(p),
+            | Action::SampleLayers(p)
+            | Action::AutoTrim(p)
+            | Action::BackgroundApps(p)
+            | Action::BackgroundApp(p, _, _) => Some(p),
             _ => None,
         };
         if package.is_some_and(|name| !valid_package(name)) {
             return Err("Pacote Android inválido.".into());
         }
         match action {
+            Action::AutoTrim(game) => self.trim_under_pressure(&game),
+            Action::DisplaySize(preset) => self.screen_size(preset),
+            Action::BackgroundApps(game) => self.background_apps(&game),
+            Action::BackgroundApp(game, package, change) => {
+                if !valid_package(&package) {
+                    return Err("Pacote Android inválido.".into());
+                }
+                self.change_background(&game, &package, change)
+            }
             Action::Status => self.shell(&["getprop", "ro.product.model"]),
             Action::Games => {
                 let raw = self.shell(&[

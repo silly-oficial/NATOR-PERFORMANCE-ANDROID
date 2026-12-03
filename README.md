@@ -28,6 +28,15 @@ O APK de debug usa uma chave de desenvolvimento. Para atualizar uma instalação
 - **Monitor** exibe diagnóstico, temperatura da bateria e um contador experimental no canto superior direito. Conceda permissão de sobreposição quando o Android solicitar, volte ao app e ligue o contador novamente. O contador tenta ler quadros apresentados pela camada `SurfaceView` e os contadores de apresentação do SurfaceFlinger, quando disponíveis. A medição alternativa do HWUI é identificada como **FPS da interface**. Se o Android não fornecer quadros recentes, o contador mostra indisponibilidade. Desligue o contador na mesma aba.
 - **Mais** oferece compilação ART de abertura, limpeza manual de processos em cache e animações do sistema em 0,5×. O backup de taxa de tela e animações é separado por método de conexão. Use o mesmo método para restaurar. Na ponte do computador, use também a mesma pasta e serial.
 
+
+### Resolução e memória
+
+- **Turbo** permite reduzir a resolução interna do jogo até 50%, conforme o suporte do Game Mode. A predefinição de fluidez prepara 60% e um alvo de 60 FPS para aplicar manualmente. A resolução de toda a tela oferece 85% ou 75% da resolução física e salva o ajuste anterior para restauração pelo mesmo método de conexão.
+- **Mais → Memória durante o jogo** verifica a RAM a cada 90 segundos enquanto o NATOR estiver em execução. A limpeza automática só pede ao Android para liberar processos em cache quando há menos de 8% de RAM disponível e o jogo selecionado está em primeiro plano. Trocar de jogo ou desconectar encerra o monitoramento. O Android pode encerrar o NATOR em segundo plano.
+- **Mais → Apps em segundo plano** permite encerrar um app elegível ou suspendê-lo e encerrá-lo com confirmação. Reative pelo mesmo método de conexão. A suspensão impede abrir o app e pode interromper notificações. O Android pode rejeitar a operação.
+- Se usar a ponte do computador, atualize o repositório e reinicie `nator-adb` para que reconheça os comandos novos.
+- Referências para os ajustes de suspensão e RAM. [Hail](https://github.com/aistra0528/Hail) · [Gerenciamento de memória do Android](https://developer.android.com/topic/performance/memory-management)
+
 Perfis e intervenções dependem da versão do Android, da ROM e de como o jogo implementa o Game Mode. Alterações via ADB não eliminam pausas causadas por geração de chunks, shaders, I/O, rede ou temperatura. O overlay deixa de funcionar se o Android encerrar o processo.
 
 - [Android Game Mode](https://developer.android.com/games/optimize/adpf/gamemode/about)

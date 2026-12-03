@@ -15,7 +15,7 @@ public final class NatorActivity extends NativeActivity {
     private volatile String error = "";
     private final Shizuku.UserServiceArgs args = new Shizuku.UserServiceArgs(
             new ComponentName("com.crias.gameturbo", NatorShell.class.getName()))
-            .processNameSuffix("nator_shell").daemon(false).version(1);
+            .processNameSuffix("nator_shell").daemon(false).version(2);
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             shell = INatorShell.Stub.asInterface(binder);

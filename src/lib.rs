@@ -17,6 +17,10 @@ pub enum Action {
     Refresh(bool),
     Animations(bool),
     TrimBackground,
+    AutoTrim(String),
+    DisplaySize(ScreenSize),
+    BackgroundApps(String),
+    BackgroundApp(String, String, BackgroundChange),
     Temperature,
     Diagnose(String),
     Sample(String),
@@ -37,6 +41,8 @@ pub enum Scale {
     High,
     Medium,
     Low,
+    Lower,
+    Lowest,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -47,6 +53,26 @@ pub enum FrameLimit {
     F60,
     F90,
     F120,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+pub enum ScreenSize {
+    Percent85,
+    Percent75,
+    Restore,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+pub enum BackgroundChange {
+    Stop,
+    Suspend,
+    Resume,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct BackgroundApp {
+    pub package: String,
+    pub suspended: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -88,3 +114,6 @@ mod shizuku;
 
 #[cfg(target_os = "android")]
 mod android_info;
+
+#[cfg(target_os = "android")]
+mod memory_watch;
