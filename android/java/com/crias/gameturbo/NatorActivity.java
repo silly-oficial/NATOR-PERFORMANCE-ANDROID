@@ -15,7 +15,7 @@ public final class NatorActivity extends NativeActivity {
     private volatile String error = "";
     private final Shizuku.UserServiceArgs args = new Shizuku.UserServiceArgs(
             new ComponentName("com.crias.gameturbo", NatorShell.class.getName()))
-            .processNameSuffix("nator_shell").daemon(false).version(2);
+            .processNameSuffix("nator_shell").daemon(false).version(3);
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             shell = INatorShell.Stub.asInterface(binder);
@@ -83,6 +83,26 @@ public final class NatorActivity extends NativeActivity {
                 failed(failure);
             }
         });
+    }
+
+    public void reconnectShizuku() {
+        runOnUiThread(() -> {
+            if (connecting || shizukuState() == 3 || !Shizuku.pingBinder()) return;
+            try {
+                if (Shizuku.getVersion() >= 13
+                        && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                    error = "";
+                    connecting = true;
+                    bind();
+                }
+            } catch (RuntimeException failure) {
+                failed(failure);
+            }
+        });
+    }
+
+    public int screenDensityDpi() {
+        return getResources().getDisplayMetrics().densityDpi;
     }
 
     public int shizukuState() {

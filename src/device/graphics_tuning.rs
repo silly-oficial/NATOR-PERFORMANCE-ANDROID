@@ -1,5 +1,5 @@
 use super::{valid_setting, Device, ResultText};
-use crate::{valid_package, EsDriver};
+use crate::{valid_package, EsDriver, QuickSetting};
 use std::{fs, path::Path};
 
 const ANGLE: [&str; 2] = [
@@ -122,13 +122,6 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
         {
             return Err("O Android não informou suporte a Vulkan.".into());
         }
-        if matches!(
-            self.read_setting("global", "angle_gl_driver_all_angle")?
-                .as_str(),
-            "1"
-        ) {
-            return Err("Há uma seleção global de driver ativa. Desative-a nas opções do Android antes de ajustar um jogo.".into());
-        }
         Ok(())
     }
 
@@ -148,7 +141,16 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
                 saved
             }
             EsDriver::Angle | EsDriver::Native => {
-                self.angle_supported()?;
+                if preferred == EsDriver::Angle {
+                    self.angle_supported()?;
+                }
+                if matches!(
+                    self.read_setting("global", "angle_gl_driver_all_angle")?
+                        .as_str(),
+                    "1"
+                ) {
+                    return Err("Há uma seleção global de driver ativa. Desative-a nas opções do Android antes de ajustar um jogo.".into());
+                }
                 if original.is_none() {
                     let previous = position.map(|index| &selections[index].1);
                     write_json(&path, &previous)?;
@@ -187,6 +189,91 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
             }
             EsDriver::Native => "Driver OpenGL ES nativo solicitado. Reabra o jogo para testar.",
             EsDriver::Restore => "Seleção anterior do driver restaurada. Reabra o jogo.",
+        }
+        .into())
+    }
+
+    pub(super) fn check_driver(&self, game: &str) -> ResultText {
+        let pids = self
+            .shell(&["pidof", game])
+            .map_err(|_| "Abra o jogo antes de verificar o driver.")?;
+        let pid = pids
+            .split_whitespace()
+            .find(|pid| pid.parse::<u32>().is_ok_and(|value| value > 0))
+            .ok_or("Abra o jogo antes de verificar o driver.")?;
+        let filter = format!("--pid={pid}");
+        let logs = self.shell(&[
+            "logcat",
+            "-d",
+            &filter,
+            "-s",
+            "ANGLE:I",
+            "GraphicsEnvironment:I",
+        ])?;
+        if logs
+            .lines()
+            .map(str::to_ascii_lowercase)
+            .any(|line| line.contains("angle") && line.contains("renderer (vulkan"))
+        {
+            return Ok(
+                "Vulkan confirmado: o jogo carregou o ANGLE com renderizador Vulkan.".into(),
+            );
+        }
+        let selections = driver_list(&self.read_pair("global", ANGLE)?)?;
+        if selections
+            .iter()
+            .any(|(name, driver)| name == game && driver == "angle")
+        {
+            Ok(
+                "Vulkan foi solicitado, mas o jogo não publicou uma confirmação de que o carregou."
+                    .into(),
+            )
+        } else {
+            Ok("O Android não informou que este jogo está usando Vulkan via ANGLE.".into())
+        }
+    }
+
+    pub(super) fn quick_setting(&self, setting: QuickSetting, enable: bool) -> ResultText {
+        let (key, value, effect) = match setting {
+            QuickSetting::Blur => (
+                "disable_window_blurs",
+                "1",
+                "Desfoque de janelas desligado.",
+            ),
+            QuickSetting::FloatingAlerts => (
+                "heads_up_notifications_enabled",
+                "0",
+                "Avisos flutuantes pausados.",
+            ),
+        };
+        let path = self.backup.join(key);
+        let saved = read_json::<String>(&path)?;
+        let expected = if enable {
+            if saved.is_none() {
+                let previous = self.read_setting("global", key)?;
+                if !matches!(previous.as_str(), "null" | "0" | "1") {
+                    return Err("O Android retornou uma opção desconhecida.".into());
+                }
+                write_json(&path, &previous)?;
+            }
+            value.to_owned()
+        } else {
+            saved.ok_or("Nenhuma alteração salva nesta conexão.")?
+        };
+        if !matches!(expected.as_str(), "null" | "0" | "1") {
+            return Err("A opção salva não é válida.".into());
+        }
+        self.put_setting("global", key, &expected)?;
+        if self.read_setting("global", key)? != expected {
+            return Err("O Android não confirmou a mudança.".into());
+        }
+        if !enable {
+            fs::remove_file(path).map_err(|error| error.to_string())?;
+        }
+        Ok(if enable {
+            effect
+        } else {
+            "Opção anterior restaurada."
         }
         .into())
     }
@@ -336,6 +423,44 @@ mod tests {
         assert_eq!(values.borrow()[ANGLE[1]], "angle,native");
         device.es_driver("com.game", EsDriver::Restore).unwrap();
         assert_eq!(values.borrow()[ANGLE[1]], "angle,default");
+        fs::remove_dir(path).unwrap();
+    }
+
+    #[test]
+    fn quick_settings_restore_an_absent_or_custom_original_value() {
+        let path = temp("quick-settings");
+        let state = RefCell::new(HashMap::from([(
+            "heads_up_notifications_enabled".to_owned(),
+            "1".to_owned(),
+        )]));
+        let device = Device::new(path.clone(), |args: &[&str]| match args {
+            ["settings", "get", "global", key] => Ok(state
+                .borrow()
+                .get(*key)
+                .cloned()
+                .unwrap_or_else(|| "null".into())),
+            ["settings", "put", "global", key, value] => {
+                state.borrow_mut().insert((*key).into(), (*value).into());
+                Ok(String::new())
+            }
+            ["settings", "delete", "global", key] => {
+                state.borrow_mut().remove(*key);
+                Ok(String::new())
+            }
+            _ => panic!("Unexpected command: {args:?}"),
+        });
+        device.quick_setting(QuickSetting::Blur, true).unwrap();
+        device
+            .quick_setting(QuickSetting::FloatingAlerts, true)
+            .unwrap();
+        assert_eq!(state.borrow()["disable_window_blurs"], "1");
+        assert_eq!(state.borrow()["heads_up_notifications_enabled"], "0");
+        device.quick_setting(QuickSetting::Blur, false).unwrap();
+        device
+            .quick_setting(QuickSetting::FloatingAlerts, false)
+            .unwrap();
+        assert!(!state.borrow().contains_key("disable_window_blurs"));
+        assert_eq!(state.borrow()["heads_up_notifications_enabled"], "1");
         fs::remove_dir(path).unwrap();
     }
 

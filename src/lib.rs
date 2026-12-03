@@ -14,6 +14,9 @@ pub enum Action {
     Custom(String, Scale, FrameLimit),
     RawPerformance(String),
     EsDriver(String, EsDriver),
+    ApplyDriver(String, EsDriver),
+    CheckDriver(String),
+    QuickSetting(QuickSetting, bool),
     FixedRefresh(Option<u32>),
     Reset(String),
     Compile(String, bool),
@@ -23,6 +26,7 @@ pub enum Action {
     AutoTrim(String),
     AutoTrimMax(String),
     DisplaySize(ScreenSize),
+    DisplayDensity(Option<u32>),
     BackgroundApps(String),
     BackgroundApp(String, String, BackgroundChange),
     Temperature,
@@ -37,6 +41,12 @@ pub enum EsDriver {
     Angle,
     Native,
     Restore,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+pub enum QuickSetting {
+    Blur,
+    FloatingAlerts,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]

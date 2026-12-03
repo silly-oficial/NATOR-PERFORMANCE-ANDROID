@@ -156,6 +156,8 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
             | Action::Custom(p, _, _)
             | Action::RawPerformance(p)
             | Action::EsDriver(p, _)
+            | Action::ApplyDriver(p, _)
+            | Action::CheckDriver(p)
             | Action::Reset(p)
             | Action::Compile(p, _)
             | Action::Diagnose(p)
@@ -176,8 +178,24 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
             Action::AutoTrimMax(game) => self.trim_maximum(&game),
             Action::RawPerformance(game) => self.raw_performance(&game),
             Action::EsDriver(game, driver) => self.es_driver(&game, driver),
+            Action::ApplyDriver(game, driver) => {
+                self.es_driver(&game, driver)?;
+                self.shell(&["am", "force-stop", "--user", "current", &game])?;
+                self.launch(&game)?;
+                Ok(match driver {
+                    crate::EsDriver::Angle => {
+                        "Jogo reaberto. Use Verificar driver para conferir se o Vulkan carregou."
+                    }
+                    crate::EsDriver::Native => "Jogo reaberto com o driver normal solicitado.",
+                    crate::EsDriver::Restore => "Driver anterior restaurado e jogo reaberto.",
+                }
+                .into())
+            }
+            Action::CheckDriver(game) => self.check_driver(&game),
+            Action::QuickSetting(setting, enable) => self.quick_setting(setting, enable),
             Action::FixedRefresh(rate) => self.fixed_refresh(rate),
             Action::DisplaySize(preset) => self.screen_size(preset),
+            Action::DisplayDensity(value) => self.screen_density(value),
             Action::BackgroundApps(game) => self.background_apps(&game),
             Action::BackgroundApp(game, package, change) => {
                 if !valid_package(&package) {

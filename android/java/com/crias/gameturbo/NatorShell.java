@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit;
 /** The Shizuku SDK starts this Binder in its shell process. */
 public final class NatorShell extends INatorShell.Stub {
     private static final Set<String> TOOLS = new java.util.HashSet<>(Arrays.asList(
-            "cmd", "am", "monkey", "settings", "getprop", "dumpsys", "wm", "cat"));
+            "cmd", "am", "monkey", "settings", "getprop", "dumpsys", "wm", "cat", "pidof", "logcat"));
     private final int ownerUid;
 
     public NatorShell(Context context) throws Exception {

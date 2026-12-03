@@ -19,6 +19,8 @@ Baixe o **NATOR-PERFORMANCE-debug.apk** na execução do workflow **Android APK*
 3. Na tela de conexão do NATOR, toque em **Usar ADB pelo computador**, cole o código da sessão e selecione **Verificar e conectar**. Mantenha o código privado.
 4. Mantenha a ponte aberta. Para encerrar, termine a ponte e execute `cargo run --locked --bin nator-adb -- disconnect SERIAL`.
 
+O NATOR tenta recuperar a última conexão aprovada ao abrir. Para o Shizuku, o serviço precisa estar ativo. Para o ADB pelo computador, a mesma ponte precisa estar conectada. **Mais → Sistema → Desconectar** apaga a conexão lembrada.
+
 O APK de debug usa uma chave de desenvolvimento. Para atualizar uma instalação anterior com o mesmo identificador, os APKs precisam usar a mesma chave. Desinstalar uma versão anterior pode apagar seus dados locais.
 
 ## Usar com um jogo
@@ -31,7 +33,7 @@ O APK de debug usa uma chave de desenvolvimento. Para atualizar uma instalação
 
 ### Resolução e memória
 
-- **Turbo** permite reduzir a resolução interna do jogo até 50%, conforme o suporte do Game Mode. A predefinição de fluidez prepara 60% e um alvo de 60 FPS para aplicar manualmente. A resolução de toda a tela oferece 85%, 75% ou 60% da resolução física e salva o ajuste anterior para restauração pelo mesmo método de conexão.
+- **Turbo** permite reduzir a resolução interna do jogo até 50%, conforme o suporte do Game Mode. A predefinição de fluidez prepara 60% e um alvo de 60 FPS para aplicar manualmente. A resolução de toda a tela oferece 85%, 75% ou 60% da resolução física e ajusta automaticamente a densidade para manter o tamanho visual. O controle de DPI permite ajustes manuais. A resolução e a densidade anteriores podem ser restauradas pelo mesmo método de conexão.
 - **Mais → Memória durante o jogo** verifica a RAM a cada 90 segundos enquanto o NATOR estiver em execução. A limpeza automática só pede ao Android para liberar processos em cache quando há menos de 8% de RAM disponível e o jogo selecionado está em primeiro plano. Trocar de jogo ou desconectar encerra o monitoramento. O Android pode encerrar o NATOR em segundo plano.
 - **Turbo → Desempenho bruto** verifica se o Game Mode confirmou escala interna de 50% e a desativação do limitador extra. Após a confirmação, reinicia o jogo e solicita a limpeza de processos em cache. O limite interno do jogo ainda vale. Em aparelhos que recusam o perfil, a resolução de toda a tela é um ajuste separado.
 - **Mais → Limpeza máxima** solicita a liberação de processos em cache a cada 30 segundos sem limite mínimo de RAM, enquanto o jogo selecionado está em primeiro plano. A RAM antes e depois é medida quando disponível.
@@ -42,9 +44,12 @@ O APK de debug usa uma chave de desenvolvimento. Para atualizar uma instalação
 
 ### Driver gráfico e taxa de atualização
 
-- **Turbo → Driver gráfico do jogo** oferece ANGLE ou OpenGL ES nativo para o jogo selecionado. O app verifica se há ANGLE de sistema e suporte a Vulkan, mantém as escolhas dos demais apps e permite restaurar a seleção anterior. Reabra o jogo para carregar o driver escolhido. ANGLE traduz OpenGL ES para Vulkan, e o resultado de desempenho depende do aparelho e do jogo.
+- **Turbo → Driver gráfico do jogo** oferece ANGLE ou OpenGL ES nativo para o jogo selecionado. O app verifica se há ANGLE de sistema e suporte a Vulkan, mantém as escolhas dos demais apps e permite restaurar a seleção anterior. O botão de teste reabre o jogo. **Verificar driver** confirma Vulkan quando o jogo publica um registro do renderizador ANGLE. ANGLE traduz OpenGL ES para Vulkan, e o resultado de desempenho depende do aparelho e do jogo.
 - **Turbo → Fixar maior taxa suportada** detecta a taxa máxima para a resolução ativa e solicita esse valor como mínimo e máximo ao Android. **Restaurar faixa de Hz salva** recupera ambos os valores. As políticas de energia e temperatura ainda podem ajustar a taxa efetiva.
 - Referências. [Seleção de driver ANGLE no Android](https://github.com/google/angle/blob/main/doc/DevSetupAndroid.md#angle-driver-choices) · [Política de taxa da tela no AOSP](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/services/core/java/com/android/server/display/mode/DisplayModeDirector.java)
+
+
+**Mais → Sistema → Ajustes rápidos** permite desligar o desfoque de janelas e pausar avisos flutuantes com um toque. Cada ajuste salva o valor anterior para restauração. Algumas versões do Android podem ignorar um ajuste de aparência.
 
 Perfis e intervenções dependem da versão do Android, da ROM e de como o jogo implementa o Game Mode. Alterações via ADB não eliminam pausas causadas por geração de chunks, shaders, I/O, rede ou temperatura. O overlay deixa de funcionar se o Android encerrar o processo.
 

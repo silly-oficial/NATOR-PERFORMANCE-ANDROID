@@ -25,6 +25,13 @@ pub fn connect(app: &AndroidApp) -> Result<(), String> {
     })
 }
 
+pub fn reconnect(app: &AndroidApp) {
+    let _ = activity_call(app, |env, activity| {
+        env.call_method(activity, "reconnectShizuku", "()V", &[])?;
+        Ok(())
+    });
+}
+
 pub fn state(app: &AndroidApp) -> i32 {
     activity_call(app, |env, activity| {
         env.call_method(activity, "shizukuState", "()I", &[])?.i()

@@ -1,4 +1,6 @@
-use crate::{memory_watch::MemoryWatch, BackgroundApp, BackgroundChange, EsDriver, ScreenSize};
+use crate::{
+    memory_watch::MemoryWatch, BackgroundApp, BackgroundChange, EsDriver, QuickSetting, ScreenSize,
+};
 use crate::{
     overlay, shizuku, valid_token, Action, FrameLimit, Mode, Reply, Request, Scale, MAX_RESPONSE,
     MINECRAFT, PORT,
@@ -59,7 +61,7 @@ fn pc_request(token: &str, action: Action) -> Result<String, String> {
         .result
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Connection {
     Shizuku,
     Pc(String),
@@ -79,6 +81,54 @@ impl Connection {
             Self::Pc(_) => "ADB do computador",
         }
     }
+}
+
+enum Reconnect {
+    Pending {
+        connection: Connection,
+        deadline: Instant,
+        sent: bool,
+    },
+    None,
+}
+
+fn saved_connection(app: &AndroidApp) -> Reconnect {
+    let saved = app
+        .internal_data_path()
+        .and_then(|path| std::fs::read(path.join("connection.json")).ok());
+    let (connection, wait) = match saved {
+        Some(value) => match serde_json::from_slice::<Option<Connection>>(&value) {
+            Ok(Some(Connection::Pc(token))) if valid_token(&token) => (Connection::Pc(token), 8),
+            Ok(Some(Connection::Shizuku)) => (Connection::Shizuku, 8),
+            _ => return Reconnect::None,
+        },
+        // Users who connected before this update may already have granted access.
+        None => (Connection::Shizuku, 2),
+    };
+    Reconnect::Pending {
+        connection,
+        deadline: Instant::now() + Duration::from_secs(wait),
+        sent: false,
+    }
+}
+
+fn save_connection(app: &AndroidApp, connection: Option<&Connection>) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = app
+        .internal_data_path()
+        .ok_or("Não foi possível salvar a conexão neste aparelho.")?;
+    let data = serde_json::to_vec(&connection).map_err(|error| error.to_string())?;
+    let temporary = path.join("connection.tmp");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&temporary)
+        .and_then(|mut file| file.write_all(&data))
+        .and_then(|_| std::fs::rename(&temporary, path.join("connection.json")))
+        .map_err(|_| "Não foi possível salvar a conexão neste aparelho.".into())
 }
 
 struct TaskResult {
@@ -111,6 +161,19 @@ enum Tab {
     More,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum TurboSection {
+    Game,
+    Display,
+    Driver,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum ToolsSection {
+    Memory,
+    Apps,
+    System,
+}
+
 struct Nator {
     app: AndroidApp,
     tab: Tab,
@@ -123,6 +186,7 @@ struct Nator {
     diagnostic: Option<String>,
     token: String,
     connection: Option<Connection>,
+    reconnect: Reconnect,
     use_pc: bool,
     shizuku_pending: bool,
     next_check: Instant,
@@ -140,6 +204,11 @@ struct Nator {
     memory_watch: Option<MemoryWatch>,
     memory_state: String,
     screen_confirmation: Option<ScreenSize>,
+    screen_choice: ScreenSize,
+    density: Option<u32>,
+    turbo_section: TurboSection,
+    tools_section: ToolsSection,
+    driver_check: Option<String>,
     background_apps: Vec<BackgroundApp>,
     background_target: Option<String>,
     background_confirmation: Option<BackgroundChange>,
@@ -185,6 +254,15 @@ impl Nator {
             .and_then(|path| std::fs::read_to_string(path.join("game")).ok())
             .filter(|game| crate::valid_package(game))
             .unwrap_or_else(|| MINECRAFT.into());
+        let reconnect = saved_connection(&app);
+        let token = match &reconnect {
+            Reconnect::Pending {
+                connection: Connection::Pc(token),
+                ..
+            } => token.clone(),
+            _ => String::new(),
+        };
+        let use_pc = !token.is_empty();
         Self {
             app,
             tab: Tab::Home,
@@ -195,9 +273,10 @@ impl Nator {
             last_notice: String::new(),
             notice_until: Instant::now(),
             diagnostic: None,
-            token: String::new(),
+            token,
             connection: None,
-            use_pc: false,
+            reconnect,
+            use_pc,
             shizuku_pending: false,
             next_check: Instant::now(),
             model: None,
@@ -214,6 +293,11 @@ impl Nator {
             memory_watch: None,
             memory_state: String::new(),
             screen_confirmation: None,
+            screen_choice: ScreenSize::Percent75,
+            density: None,
+            turbo_section: TurboSection::Game,
+            tools_section: ToolsSection::Memory,
+            driver_check: None,
             background_apps: Vec::new(),
             background_target: None,
             background_confirmation: None,
@@ -222,6 +306,9 @@ impl Nator {
 
     fn submit(&mut self, ctx: &egui::Context, action: Action) {
         if let Some(connection) = self.connection.clone() {
+            if self.task.is_none() && matches!(action, Action::ApplyDriver(..)) {
+                self.driver_check = None;
+            }
             self.send(ctx, connection, action, false);
         }
     }
@@ -279,11 +366,12 @@ impl Nator {
                 Ok(result) if matches!(action, Action::Status) => {
                     if !silent || self.connection.is_some() {
                         self.model = Some(result);
-                        self.connection = Some(connection);
+                        self.reconnect = Reconnect::None;
                         if !silent {
                             self.next_vitals = Instant::now();
-                            self.report.clear();
+                            self.report = save_connection(&self.app, Some(&connection)).err().unwrap_or_default();
                         }
+                        self.connection = Some(connection);
                     }
                 }
                 Ok(result) if matches!(action, Action::BackgroundApps(_)) => {
@@ -299,6 +387,10 @@ impl Nator {
                         }
                         Err(_) => self.report = "A conexão não retornou a lista de apps. Atualize a ponte ADB, se estiver usando o computador.".into(),
                     }
+                }
+                Ok(result) if matches!(action, Action::CheckDriver(_)) => {
+                    self.driver_check = Some(result);
+                    self.report.clear();
                 }
                 Ok(result) if matches!(action, Action::Diagnose(_)) => {
                     self.diagnostic = Some(result);
@@ -336,11 +428,20 @@ impl Nator {
                 Err(error) => {
                     if matches!(action, Action::Status) {
                         self.disconnect();
+                        if silent {
+                            self.reconnect = Reconnect::Pending {
+                                connection, deadline: Instant::now() + Duration::from_secs(8), sent: false,
+                            };
+                        } else {
+                            self.reconnect = Reconnect::None;
+                        }
                     }
+                    if matches!(action, Action::CheckDriver(_)) { self.driver_check = Some(error.clone()); }
                     self.report = error;
                 }
             }
         }
+        self.try_reconnect(ctx);
         if let Some(result) = self.memory_watch.as_ref().and_then(MemoryWatch::update) {
             match result {
                 Ok(status) => self.memory_state = status,
@@ -378,7 +479,12 @@ impl Nator {
             match self.connection.clone() {
                 Some(Connection::Shizuku) if shizuku::state(&self.app) != 3 => {
                     self.disconnect();
-                    self.report = "A conexão com o Shizuku foi encerrada.".into();
+                    self.reconnect = Reconnect::Pending {
+                        connection: Connection::Shizuku,
+                        deadline: Instant::now() + Duration::from_secs(8),
+                        sent: false,
+                    };
+                    self.report = "A conexão com o Shizuku foi interrompida.".into();
                 }
                 Some(connection @ Connection::Pc(_)) => {
                     self.send(ctx, connection, Action::Status, true)
@@ -391,6 +497,32 @@ impl Nator {
         } else {
             self.next_check.saturating_duration_since(now)
         });
+    }
+
+    fn try_reconnect(&mut self, ctx: &egui::Context) {
+        if self.task.is_some() {
+            return;
+        }
+        let Reconnect::Pending {
+            connection,
+            deadline,
+            sent,
+        } = &mut self.reconnect
+        else {
+            return;
+        };
+        if Instant::now() >= *deadline || *sent {
+            self.reconnect = Reconnect::None;
+            return;
+        }
+        if matches!(connection, Connection::Shizuku) && shizuku::state(&self.app) != 3 {
+            shizuku::reconnect(&self.app);
+            ctx.request_repaint_after(Duration::from_millis(250));
+            return;
+        }
+        *sent = true;
+        let connection = connection.clone();
+        self.send(ctx, connection, Action::Status, false);
     }
 
     fn connect_page(&mut self, ui: &mut egui::Ui) {
@@ -572,17 +704,7 @@ impl Nator {
     }
 
     fn action(&mut self, ui: &mut egui::Ui, label: &str, action: Action) {
-        use crate::ui::{icon_button, Icon};
-        let icon = match &action {
-            Action::Games => Icon::Grid,
-            Action::Mode(..) | Action::Custom(..) | Action::Animations(..) => Icon::Sliders,
-            Action::Refresh(..) | Action::FixedRefresh(..) => Icon::Computer,
-            Action::EsDriver(..) => Icon::Layers,
-            Action::Temperature | Action::Diagnose(..) => Icon::Dial,
-            Action::Restart(..) | Action::Launch(..) => Icon::Play,
-            _ => Icon::Layers,
-        };
-        if icon_button(ui, icon, label, self.task.is_none(), false).clicked() {
+        if button(ui, label, self.task.is_none(), false).clicked() {
             self.submit(ui.ctx(), action);
         }
     }
@@ -610,6 +732,7 @@ impl Nator {
         }
         self.overlay = None;
         self.diagnostic = None;
+        self.driver_check = None;
         self.confirm_raw = false;
         self.confirm_max_trim = false;
         self.memory_watch = None;
@@ -717,12 +840,12 @@ impl Nator {
     fn diagnostics(&self, ui: &mut egui::Ui) {
         card(ui, "Diagnóstico do aparelho", |ui| {
             let tiles = [
-                ("Temperatura da bateria", &self.vitals[0]),
-                ("Carga da bateria", &self.vitals[1]),
+                ("Temperatura", &self.vitals[0]),
+                ("Bateria", &self.vitals[1]),
                 ("Taxa da tela", &self.vitals[2]),
                 ("Android", &self.vitals[3]),
             ];
-            let columns = if ui.available_width() < 195.0 { 1 } else { 2 };
+            let columns = if ui.available_width() < 158.0 { 1 } else { 2 };
             for row in tiles.chunks(columns) {
                 let width = (ui.available_width() - 8.0 * (columns - 1) as f32) / columns as f32;
                 ui.horizontal(|ui| {
@@ -793,9 +916,27 @@ impl Nator {
     }
 
     fn turbo(&mut self, ui: &mut egui::Ui) {
+        crate::ui::options(
+            ui,
+            &mut self.turbo_section,
+            &[
+                ("Jogo", TurboSection::Game),
+                ("Tela", TurboSection::Display),
+                ("Gráficos", TurboSection::Driver),
+            ],
+            3,
+        );
+        match self.turbo_section {
+            TurboSection::Game => self.game_tuning(ui),
+            TurboSection::Display => self.display_tuning(ui),
+            TurboSection::Driver => self.driver_tuning(ui),
+        }
+    }
+
+    fn game_tuning(&mut self, ui: &mut egui::Ui) {
         card(ui, "Seu jogo", |ui| self.game_picker(ui));
-        spotlight(ui, "Desempenho bruto", |ui| {
-            ui.label(RichText::new("Resolução interna de 50% e sem limite extra de FPS. O perfil reinicia o jogo e libera processos em cache antes de abrir.").color(MUTED));
+        spotlight(ui, "Mais desempenho", |ui| {
+            ui.label(RichText::new("Reduz os detalhes da imagem e deixa o jogo usar seu próprio limite de quadros. O jogo será reaberto.").color(MUTED));
             if self.confirm_raw {
                 ui.label("O jogo será fechado. Salve seu progresso antes de continuar.");
                 if button(ui, "Aplicar e reabrir jogo", self.task.is_none(), true).clicked() {
@@ -805,32 +946,36 @@ impl Nator {
                 if button(ui, "Cancelar", true, false).clicked() {
                     self.confirm_raw = false;
                 }
-            } else if button(ui, "Preparar desempenho bruto", self.task.is_none(), true).clicked() {
+            } else if button(ui, "Usar mais desempenho", self.task.is_none(), true).clicked() {
                 self.confirm_raw = true;
             }
         });
-        card(ui, "Prioridade do jogo", |ui| {
+        card(ui, "Modo de jogo", |ui| {
             ui.label(
-                RichText::new(
-                    "Potente solicita o modo de desempenho do Android para o jogo selecionado.",
-                )
-                .color(MUTED),
+                RichText::new("Escolha entre mais desempenho ou economia de bateria.").color(MUTED),
             );
-            for (label, mode) in [
-                ("Normal", Mode::Standard),
-                ("Potente", Mode::Performance),
-                ("Economia", Mode::Battery),
-            ] {
-                self.action(ui, label, Action::Mode(self.game.clone(), mode));
+            let mut choice = None;
+            crate::ui::options(
+                ui,
+                &mut choice,
+                &[
+                    ("Normal", Some(Mode::Standard)),
+                    ("Potente", Some(Mode::Performance)),
+                    ("Economia", Some(Mode::Battery)),
+                ],
+                3,
+            );
+            if let Some(mode) = choice {
+                self.submit(ui.ctx(), Action::Mode(self.game.clone(), mode));
             }
         });
         card(ui, "Gráficos", |ui| {
             ui.label(RichText::new("Reabra o jogo após aplicar. O limite de FPS precisa ser suportado pelo Android e pelo jogo.").color(MUTED));
-            if button(ui, "Preparar perfil de fluidez · 60% e 60 FPS", true, false).clicked() {
+            if button(ui, "Preparar perfil fluido", true, false).clicked() {
                 self.scale = Scale::Lower;
                 self.fps = FrameLimit::F60;
             }
-            ui.label(crate::ui::heading("Resolução interna", 14.0));
+            ui.label(crate::ui::heading("Nitidez do jogo", 14.0));
             crate::ui::options(
                 ui,
                 &mut self.scale,
@@ -844,7 +989,7 @@ impl Nator {
                 ],
                 3,
             );
-            ui.label(crate::ui::heading("Limite de FPS", 14.0));
+            ui.label(crate::ui::heading("Quadros por segundo", 14.0));
             crate::ui::options(
                 ui,
                 &mut self.fps,
@@ -867,79 +1012,131 @@ impl Nator {
             self.action(ui, "Reabrir jogo", Action::Restart(self.game.clone()));
             self.action(ui, "Restaurar jogo", Action::Reset(self.game.clone()));
         });
-        card(ui, "Driver gráfico do jogo", |ui| {
-            ui.label(RichText::new("Em ROMs compatíveis, ANGLE executa OpenGL ES sobre Vulkan. Reabra o jogo após trocar o driver e compare no Monitor.").color(MUTED));
+    }
+
+    fn driver_tuning(&mut self, ui: &mut egui::Ui) {
+        card(ui, "Seu jogo", |ui| self.game_picker(ui));
+        spotlight(ui, "Modo gráfico", |ui| {
+            ui.label(RichText::new("O modo Vulkan alternativo funciona em alguns celulares. Salve o jogo antes de testar, pois ele será reaberto.").color(MUTED));
+            if button(ui, "Testar Vulkan e reabrir", self.task.is_none(), true).clicked() {
+                self.submit(
+                    ui.ctx(),
+                    Action::ApplyDriver(self.game.clone(), EsDriver::Angle),
+                );
+            }
             self.action(
                 ui,
-                "Testar ANGLE · OpenGL ES sobre Vulkan",
-                Action::EsDriver(self.game.clone(), EsDriver::Angle),
+                "Verificar driver",
+                Action::CheckDriver(self.game.clone()),
+            );
+            if let Some(status) = &self.driver_check {
+                ui.label(RichText::new(status).color(CYAN));
+            }
+            self.action(
+                ui,
+                "Usar normal e reabrir",
+                Action::ApplyDriver(self.game.clone(), EsDriver::Native),
             );
             self.action(
                 ui,
-                "Usar OpenGL ES nativo",
-                Action::EsDriver(self.game.clone(), EsDriver::Native),
-            );
-            self.action(
-                ui,
-                "Restaurar driver anterior",
-                Action::EsDriver(self.game.clone(), EsDriver::Restore),
-            );
-            self.action(
-                ui,
-                "Reabrir jogo para testar",
-                Action::Restart(self.game.clone()),
+                "Desfazer e reabrir",
+                Action::ApplyDriver(self.game.clone(), EsDriver::Restore),
             );
         });
-        card(ui, "Tela", |ui| {
-            ui.label(RichText::new("A maior taxa nativa da tela pode reduzir as trocas de Hz. O efeito no FPS depende do jogo e das políticas do Android.").color(MUTED));
-            if button(ui, "Fixar maior taxa suportada", self.task.is_none(), true).clicked() {
+    }
+
+    fn display_tuning(&mut self, ui: &mut egui::Ui) {
+        card(ui, "Tela mais fluida", |ui| {
+            ui.label(RichText::new("Usa a maior velocidade de atualização que a tela informa. O jogo ainda tem seu próprio limite.").color(MUTED));
+            if button(
+                ui,
+                "Usar maior velocidade da tela",
+                self.task.is_none(),
+                true,
+            )
+            .clicked()
+            {
                 if let Some(rate) = android_info::maximum_refresh(&self.app) {
                     self.submit(ui.ctx(), Action::FixedRefresh(Some(rate)));
                 } else {
-                    self.report = "Android não informou os modos de atualização da tela.".into();
+                    self.report = "Não foi possível descobrir a velocidade máxima da tela.".into();
                 }
             }
             self.action(
                 ui,
-                "Restaurar faixa de Hz salva",
+                "Desfazer ajuste de velocidade",
                 Action::FixedRefresh(None),
             );
-            self.action(ui, "Solicitar 120 Hz", Action::Refresh(true));
-            self.action(ui, "Restaurar taxa", Action::Refresh(false));
-            ui.add_space(6.0);
-            ui.label(crate::ui::heading("Resolução de toda a tela", 15.0));
-            ui.label(RichText::new("Reduz a área de renderização também fora do jogo. Restaure o ajuste nesta tela.").color(MUTED));
-            if let Some(preset) = self.screen_confirmation {
-                let percent = match preset {
-                    ScreenSize::Percent85 => "85%",
-                    ScreenSize::Percent75 => "75%",
-                    ScreenSize::Percent60 => "60%",
-                    ScreenSize::Restore => unreachable!(),
-                };
-                ui.label(format!("Aplicar {percent} da resolução física da tela?"));
-                if button(ui, "Confirmar resolução", self.task.is_none(), true).clicked() {
-                    self.screen_confirmation = None;
+            egui::CollapsingHeader::new("Ajuste de 120 Hz").show(ui, |ui| {
+                self.action(ui, "Pedir 120 Hz", Action::Refresh(true));
+                self.action(ui, "Desfazer ajuste de 120 Hz", Action::Refresh(false));
+            });
+        });
+        card(ui, "Resolução e tamanho", |ui| {
+            ui.label(
+                RichText::new(
+                    "Reduza a resolução da tela. O tamanho de textos e botões é ajustado junto.",
+                )
+                .color(MUTED),
+            );
+            let previous = self.screen_choice;
+            crate::ui::options(
+                ui,
+                &mut self.screen_choice,
+                &[
+                    ("85%", ScreenSize::Percent85),
+                    ("75%", ScreenSize::Percent75),
+                    ("60%", ScreenSize::Percent60),
+                ],
+                3,
+            );
+            if self.screen_choice != previous {
+                self.screen_confirmation = None;
+            }
+            if self.screen_confirmation.is_some() {
+                ui.label("O ajuste vale também fora do jogo.");
+                if button(ui, "Confirmar redução", self.task.is_none(), true).clicked() {
+                    let preset = self
+                        .screen_confirmation
+                        .take()
+                        .unwrap_or(self.screen_choice);
                     self.submit(ui.ctx(), Action::DisplaySize(preset));
                 }
                 if button(ui, "Cancelar", true, false).clicked() {
                     self.screen_confirmation = None;
                 }
-            } else {
-                if button(ui, "Resolução da tela · 85%", self.task.is_none(), false).clicked() {
-                    self.screen_confirmation = Some(ScreenSize::Percent85);
+            } else if button(ui, "Reduzir resolução", self.task.is_none(), true).clicked() {
+                self.screen_confirmation = Some(self.screen_choice);
+            }
+            self.action(
+                ui,
+                "Restaurar tela",
+                Action::DisplaySize(ScreenSize::Restore),
+            );
+            egui::CollapsingHeader::new("Ajustar tamanho manualmente").show(ui, |ui| {
+                if let Some(current) = android_info::screen_density(&self.app) {
+                    ui.label(format!("Tamanho atual: {current} DPI"));
                 }
-                if button(ui, "Resolução da tela · 75%", self.task.is_none(), false).clicked() {
-                    self.screen_confirmation = Some(ScreenSize::Percent75);
-                }
-                if button(ui, "Resolução da tela · 60%", self.task.is_none(), false).clicked() {
-                    self.screen_confirmation = Some(ScreenSize::Percent60);
-                }
+                let value = self
+                    .density
+                    .get_or_insert_with(|| android_info::screen_density(&self.app).unwrap_or(320));
+                ui.add(
+                    egui::Slider::new(value, 72..=960)
+                        .clamping(egui::SliderClamping::Always)
+                        .suffix(" DPI"),
+                );
+                let value = *value;
                 self.action(
                     ui,
-                    "Restaurar resolução salva",
-                    Action::DisplaySize(ScreenSize::Restore),
+                    "Aplicar tamanho manual",
+                    Action::DisplayDensity(Some(value)),
                 );
-            }
+                self.action(
+                    ui,
+                    "Voltar ao tamanho automático",
+                    Action::DisplayDensity(None),
+                );
+            });
         });
     }
 
@@ -947,7 +1144,7 @@ impl Nator {
         spotlight(ui, "FPS no jogo", |ui| {
             let measurement = self.overlay.as_ref().map(overlay::Overlay::measurement);
             overlay_indicator(ui, measurement);
-            ui.label(RichText::new("Estimativa de quadros apresentados pela camada do jogo. A disponibilidade depende da ROM.").color(MUTED));
+            ui.label(RichText::new("Mostra quantos quadros o jogo entrega quando o Android disponibiliza essa leitura.").color(MUTED));
             ui.label(RichText::new(self.game_name()).strong().color(CYAN));
             let label = if self.overlay.is_some() {
                 "Desligar contador"
@@ -987,7 +1184,12 @@ impl Nator {
 
     fn memory_tools(&mut self, ui: &mut egui::Ui) {
         card(ui, "Memória durante o jogo", |ui| {
-            ui.label(RichText::new("O modo sob pressão verifica a RAM a cada 90 s. A limpeza máxima roda a cada 30 s enquanto o jogo estiver em primeiro plano.").color(MUTED));
+            ui.label(
+                RichText::new(
+                    "Libere memória enquanto joga. A limpeza máxima verifica a cada 30 segundos.",
+                )
+                .color(MUTED),
+            );
             if !self.memory_state.is_empty() {
                 ui.label(RichText::new(&self.memory_state).color(CYAN));
             }
@@ -997,7 +1199,7 @@ impl Nator {
                     self.memory_state = "Limpeza automática desligada.".into();
                 }
             } else if self.confirm_max_trim {
-                ui.label("A cada 30 s enquanto o jogo estiver na frente, o Android poderá encerrar todos os processos em cache que considerar elegíveis. Os apps podem ter que recarregar.");
+                ui.label("A cada 30 segundos durante o jogo, o Android poderá fechar apps que estão parados. Eles podem demorar mais para abrir de novo.");
                 if button(ui, "Ativar limpeza sem limite de RAM", true, true).clicked() {
                     self.confirm_max_trim = false;
                     self.start_memory_watch(ui.ctx(), true);
@@ -1006,10 +1208,10 @@ impl Nator {
                     self.confirm_max_trim = false;
                 }
             } else {
-                if button(ui, "Ativar limpeza sob pressão", true, false).clicked() {
+                if button(ui, "Limpar quando faltar memória", true, false).clicked() {
                     self.start_memory_watch(ui.ctx(), false);
                 }
-                if button(ui, "Limpeza máxima · sem limite de RAM", true, true).clicked() {
+                if button(ui, "Limpeza máxima", true, true).clicked() {
                     self.confirm_max_trim = true;
                 }
             }
@@ -1022,7 +1224,7 @@ impl Nator {
                 if button(ui, "Cancelar", true, false).clicked() {
                     self.confirm_trim = false;
                 }
-            } else if button(ui, "Liberar processos em cache", true, false).clicked() {
+            } else if button(ui, "Limpar memória agora", true, false).clicked() {
                 self.confirm_trim = true;
             }
         });
@@ -1139,6 +1341,24 @@ impl Nator {
     }
 
     fn more(&mut self, ui: &mut egui::Ui) {
+        crate::ui::options(
+            ui,
+            &mut self.tools_section,
+            &[
+                ("Memória", ToolsSection::Memory),
+                ("Apps", ToolsSection::Apps),
+                ("Sistema", ToolsSection::System),
+            ],
+            3,
+        );
+        match self.tools_section {
+            ToolsSection::Memory => self.memory_tools(ui),
+            ToolsSection::Apps => self.background_tools(ui),
+            ToolsSection::System => self.system_tools(ui),
+        }
+    }
+
+    fn system_tools(&mut self, ui: &mut egui::Ui) {
         if let Some(name) = self.connection.as_ref().map(Connection::name) {
             card(ui, "Conexão", |ui| {
                 ui.label(RichText::new(name).color(CYAN));
@@ -1147,14 +1367,17 @@ impl Nator {
                 }
                 if button(ui, "Desconectar", self.task.is_none(), false).clicked() {
                     self.disconnect();
-                    self.report.clear();
+                    self.reconnect = Reconnect::None;
+                    self.token.clear();
+                    self.report = save_connection(&self.app, None).err().unwrap_or_default();
                 }
             });
         }
-        self.memory_tools(ui);
-        self.background_tools(ui);
         card(ui, "Preparação do jogo", |ui| {
-            ui.label(RichText::new("Compila código gerenciado pelo Android. A renderização nativa e os shaders dependem do jogo.").color(MUTED));
+            ui.label(
+                RichText::new("O Android prepara partes do jogo para tentar abrir mais rápido.")
+                    .color(MUTED),
+            );
             self.action(
                 ui,
                 "Otimizar abertura",
@@ -1162,13 +1385,35 @@ impl Nator {
             );
             self.action(
                 ui,
-                "Restaurar compilação",
+                "Desfazer preparo",
                 Action::Compile(self.game.clone(), false),
             );
         });
-        card(ui, "Sistema", |ui| {
-            self.action(ui, "Animações em 0,5×", Action::Animations(true));
-            self.action(ui, "Restaurar animações", Action::Animations(false));
+        card(ui, "Ajustes rápidos", |ui| {
+            self.action(
+                ui,
+                "Tirar desfoque das janelas",
+                Action::QuickSetting(QuickSetting::Blur, true),
+            );
+            self.action(
+                ui,
+                "Pausar avisos na tela",
+                Action::QuickSetting(QuickSetting::FloatingAlerts, true),
+            );
+            self.action(ui, "Animações mais rápidas", Action::Animations(true));
+            egui::CollapsingHeader::new("Desfazer ajustes").show(ui, |ui| {
+                self.action(
+                    ui,
+                    "Restaurar desfoque",
+                    Action::QuickSetting(QuickSetting::Blur, false),
+                );
+                self.action(
+                    ui,
+                    "Restaurar avisos",
+                    Action::QuickSetting(QuickSetting::FloatingAlerts, false),
+                );
+                self.action(ui, "Restaurar animações", Action::Animations(false));
+            });
         });
     }
 }
@@ -1303,6 +1548,7 @@ impl Nator {
                 .clicked()
             {
                 self.tab = Tab::More;
+                self.tools_section = ToolsSection::System;
             }
             ui.label(crate::ui::heading(title, 25.0));
         });
@@ -1393,7 +1639,15 @@ impl eframe::App for Nator {
                     ui.painter()
                         .add(gradient(rect, 0.0, Color32::from_rgb(37, 43, 47), BG));
                     column(ui, 460.0, |ui| {
-                        crate::ui::touch_scroll(ui, 5, |ui| self.connect_page(ui));
+                        crate::ui::touch_scroll(ui, 5, |ui| {
+                            if matches!(self.reconnect, Reconnect::Pending { .. }) {
+                                ui.add_space(38.0);
+                                ui.label(crate::ui::heading("Reconectando…", 24.0));
+                                ui.spinner();
+                            } else {
+                                self.connect_page(ui);
+                            }
+                        });
                     });
                 });
             return;
@@ -1416,7 +1670,17 @@ impl eframe::App for Nator {
                 ui.painter()
                     .add(gradient(rect, 0.0, Color32::from_rgb(37, 43, 47), BG));
                 column(ui, 600.0, |ui| {
-                    let id = if self.picking_game { 4 } else { self.tab as u8 };
+                    let id = if self.picking_game {
+                        4
+                    } else {
+                        match (self.tab, self.turbo_section, self.tools_section) {
+                            (Tab::Turbo, TurboSection::Display, _) => 6,
+                            (Tab::Turbo, TurboSection::Driver, _) => 7,
+                            (Tab::More, _, ToolsSection::Apps) => 8,
+                            (Tab::More, _, ToolsSection::System) => 9,
+                            _ => self.tab as u8,
+                        }
+                    };
                     crate::ui::touch_scroll(ui, id, |ui| {
                         ui.spacing_mut().item_spacing.y = 12.0;
                         ui.add_space(10.0);

@@ -1118,7 +1118,7 @@ dependencies = [
 
 [[package]]
 name = "nator-performance"
-version = "12.7.0"
+version = "12.8.0"
 dependencies = [
  "android-activity",
  "eframe",

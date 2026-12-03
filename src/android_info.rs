@@ -80,3 +80,12 @@ pub fn maximum_refresh(app: &AndroidApp) -> Option<u32> {
     .ok()?;
     (3000..=54000).contains(&rate).then_some(rate as u32)
 }
+
+pub fn screen_density(app: &AndroidApp) -> Option<u32> {
+    let value = activity_call(app, |env, activity| {
+        env.call_method(activity, "screenDensityDpi", "()I", &[])?
+            .i()
+    })
+    .ok()?;
+    (72..=960).contains(&value).then_some(value as u32)
+}
