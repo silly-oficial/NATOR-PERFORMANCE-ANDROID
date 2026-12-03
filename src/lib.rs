@@ -12,12 +12,14 @@ pub enum Action {
     Restart(String),
     Mode(String, Mode),
     Custom(String, Scale, FrameLimit),
+    RawPerformance(String),
     Reset(String),
     Compile(String, bool),
     Refresh(bool),
     Animations(bool),
     TrimBackground,
     AutoTrim(String),
+    AutoTrimMax(String),
     DisplaySize(ScreenSize),
     BackgroundApps(String),
     BackgroundApp(String, String, BackgroundChange),
@@ -59,6 +61,7 @@ pub enum FrameLimit {
 pub enum ScreenSize {
     Percent85,
     Percent75,
+    Percent60,
     Restore,
 }
 

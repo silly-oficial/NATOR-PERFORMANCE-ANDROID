@@ -95,6 +95,24 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
         self.shell(&["cmd", "game", "list-configs", game])
     }
 
+    fn raw_performance(&self, game: &str) -> ResultText {
+        let configs = self
+            .graphics(game, Scale::Lowest, FrameLimit::Default)
+            .map_err(|error| format!("Falha no Game Mode: {error}"))?;
+        let mode = self.shell(&["cmd", "game", "list-modes", game])?;
+        if !raw_profile_confirmed(&mode, &configs) {
+            return Err("Android não confirmou o modo personalizado com escala de 50% e sem limite extra de FPS. O jogo não foi reiniciado.".into());
+        }
+        self.shell(&["am", "force-stop", "--user", "current", game])?;
+        let cleaned = self.shell(&["am", "kill-all"]).is_ok();
+        self.launch(game)?;
+        Ok(if cleaned {
+            "Perfil bruto confirmado: 50% e sem limite extra. Processos em cache encerrados e jogo reaberto."
+        } else {
+            "Perfil bruto confirmado e jogo reaberto. Android recusou a limpeza de processos em cache."
+        }.into())
+    }
+
     fn sample(&self, game: &str) -> ResultText {
         let layers = self.shell(&["dumpsys", "-t", "1", "SurfaceFlinger", "--list"])?;
         let mut best = None::<(u64, f64)>;
@@ -121,6 +139,7 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
             | Action::Restart(p)
             | Action::Mode(p, _)
             | Action::Custom(p, _, _)
+            | Action::RawPerformance(p)
             | Action::Reset(p)
             | Action::Compile(p, _)
             | Action::Diagnose(p)
@@ -128,6 +147,7 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
             | Action::SampleUi(p)
             | Action::SampleLayers(p)
             | Action::AutoTrim(p)
+            | Action::AutoTrimMax(p)
             | Action::BackgroundApps(p)
             | Action::BackgroundApp(p, _, _) => Some(p),
             _ => None,
@@ -137,6 +157,8 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
         }
         match action {
             Action::AutoTrim(game) => self.trim_under_pressure(&game),
+            Action::AutoTrimMax(game) => self.trim_maximum(&game),
+            Action::RawPerformance(game) => self.raw_performance(&game),
             Action::DisplaySize(preset) => self.screen_size(preset),
             Action::BackgroundApps(game) => self.background_apps(&game),
             Action::BackgroundApp(game, package, change) => {
@@ -297,6 +319,32 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
     }
 }
 
+fn raw_profile_confirmed(mode: &str, configs: &str) -> bool {
+    let current = mode.to_ascii_lowercase();
+    let is_custom = current
+        .split_once("current mode:")
+        .is_some_and(|(_, value)| {
+            let value = value.split(',').next().unwrap_or_default().trim();
+            matches!(value, "custom" | "4")
+        });
+    is_custom
+        && configs.to_ascii_lowercase().split(']').any(|entry| {
+            let fields = entry.split(',').filter_map(|field| field.split_once(':'));
+            let mut custom = false;
+            let mut scale = false;
+            let mut uncapped = false;
+            for (name, value) in fields {
+                match name.rsplit('[').next().unwrap_or_default().trim() {
+                    "game mode" => custom = matches!(value.trim(), "4" | "custom"),
+                    "scaling" => scale = value.trim().parse::<f32>() == Ok(0.5),
+                    "fps" => uncapped = matches!(value.trim(), "disable" | "0" | ""),
+                    _ => {}
+                }
+            }
+            custom && scale && uncapped
+        })
+}
+
 fn valid_setting(value: &str) -> bool {
     value == "null"
         || (value.len() <= 16
@@ -390,6 +438,63 @@ fn rate_for_timestamps(timestamps: impl IntoIterator<Item = u64>) -> Option<(u64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_profile_checks_the_active_mode_and_its_own_fps_and_scale() {
+        let active = "com.game current mode: CUSTOM, available game modes: [STANDARD,CUSTOM]";
+        let valid = "com.game interventions: [Name:com.game Modes: {2=[Game Mode:2,Scaling:0.8,Use Angle:false,Fps:60], 4=[Game Mode:4,Scaling:0.5,Use Angle:false,Fps:disable,Loading Boost Duration:-1]}]";
+        assert!(raw_profile_confirmed(active, valid));
+        assert!(!raw_profile_confirmed(
+            &active.replace("mode: CUSTOM", "mode: PERFORMANCE"),
+            valid
+        ));
+        assert!(!raw_profile_confirmed(
+            active,
+            &valid.replace("Fps:disable", "Fps:60")
+        ));
+        assert!(!raw_profile_confirmed(
+            active,
+            &valid.replace("Scaling:0.5", "Scaling:0.7")
+        ));
+    }
+
+    #[test]
+    fn raw_profile_only_restarts_after_verification() {
+        for verified in [false, true] {
+            let commands = std::cell::RefCell::new(Vec::new());
+            let device = Device::new(PathBuf::new(), |args: &[&str]| {
+                commands.borrow_mut().push(args.join(" "));
+                match args {
+                    ["cmd", "game", "list-configs", "com.game"] => {
+                        Ok("[Game Mode:4,Scaling:0.5,Use Angle:false,Fps:disable]".into())
+                    }
+                    ["cmd", "game", "list-modes", "com.game"] => Ok(format!(
+                        "com.game current mode: {}, available game modes: [STANDARD,CUSTOM]",
+                        if verified { "CUSTOM" } else { "STANDARD" },
+                    )),
+                    _ => Ok(String::new()),
+                }
+            });
+            assert_eq!(
+                device
+                    .perform(Action::RawPerformance("com.game".into()))
+                    .is_ok(),
+                verified
+            );
+            let commands = commands.into_inner();
+            assert_eq!(
+                commands[0],
+                "cmd game set --downscale 0.5 --fps disable com.game"
+            );
+            if verified {
+                assert_eq!(commands[4], "am force-stop --user current com.game");
+                assert_eq!(commands[5], "am kill-all");
+                assert!(commands[6].starts_with("monkey -p com.game"));
+            } else {
+                assert_eq!(commands.len(), 4);
+            }
+        }
+    }
 
     #[test]
     fn measures_presentations_and_skips_invalid_rows() {

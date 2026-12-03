@@ -31,8 +31,10 @@ O APK de debug usa uma chave de desenvolvimento. Para atualizar uma instalação
 
 ### Resolução e memória
 
-- **Turbo** permite reduzir a resolução interna do jogo até 50%, conforme o suporte do Game Mode. A predefinição de fluidez prepara 60% e um alvo de 60 FPS para aplicar manualmente. A resolução de toda a tela oferece 85% ou 75% da resolução física e salva o ajuste anterior para restauração pelo mesmo método de conexão.
+- **Turbo** permite reduzir a resolução interna do jogo até 50%, conforme o suporte do Game Mode. A predefinição de fluidez prepara 60% e um alvo de 60 FPS para aplicar manualmente. A resolução de toda a tela oferece 85%, 75% ou 60% da resolução física e salva o ajuste anterior para restauração pelo mesmo método de conexão.
 - **Mais → Memória durante o jogo** verifica a RAM a cada 90 segundos enquanto o NATOR estiver em execução. A limpeza automática só pede ao Android para liberar processos em cache quando há menos de 8% de RAM disponível e o jogo selecionado está em primeiro plano. Trocar de jogo ou desconectar encerra o monitoramento. O Android pode encerrar o NATOR em segundo plano.
+- **Turbo → Desempenho bruto** verifica se o Game Mode confirmou escala interna de 50% e a desativação do limitador extra. Após a confirmação, reinicia o jogo e solicita a limpeza de processos em cache. O limite interno do jogo ainda vale. Em aparelhos que recusam o perfil, a resolução de toda a tela é um ajuste separado.
+- **Mais → Limpeza máxima** solicita a liberação de processos em cache a cada 30 segundos sem limite mínimo de RAM, enquanto o jogo selecionado está em primeiro plano. A RAM antes e depois é medida quando disponível.
 - **Mais → Apps em segundo plano** permite encerrar um app elegível ou suspendê-lo e encerrá-lo com confirmação. Reative pelo mesmo método de conexão. A suspensão impede abrir o app e pode interromper notificações. O Android pode rejeitar a operação.
 - Se usar a ponte do computador, atualize o repositório e reinicie `nator-adb` para que reconheça os comandos novos.
 - Referências para os ajustes de suspensão e RAM. [Hail](https://github.com/aistra0528/Hail) · [Gerenciamento de memória do Android](https://developer.android.com/topic/performance/memory-management)

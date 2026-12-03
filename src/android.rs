@@ -135,6 +135,8 @@ struct Nator {
     task: Option<Receiver<TaskResult>>,
     overlay: Option<overlay::Overlay>,
     confirm_trim: bool,
+    confirm_raw: bool,
+    confirm_max_trim: bool,
     memory_watch: Option<MemoryWatch>,
     memory_state: String,
     screen_confirmation: Option<ScreenSize>,
@@ -207,6 +209,8 @@ impl Nator {
             task: None,
             overlay: None,
             confirm_trim: false,
+            confirm_raw: false,
+            confirm_max_trim: false,
             memory_watch: None,
             memory_state: String::new(),
             screen_confirmation: None,
@@ -251,6 +255,8 @@ impl Nator {
         self.overlay = None;
         self.tab = Tab::Home;
         self.confirm_trim = false;
+        self.confirm_raw = false;
+        self.confirm_max_trim = false;
         self.picking_game = false;
         self.memory_watch = None;
         self.memory_state.clear();
@@ -308,6 +314,10 @@ impl Nator {
                     self.report = format!("{} aplicativos disponíveis.", self.games.len());
                 }
                 Ok(result) => {
+                    if matches!(action, Action::RawPerformance(_)) {
+                        self.scale = Scale::Lowest;
+                        self.fps = FrameLimit::Default;
+                    }
                     if let Action::BackgroundApp(_, package, change) = &action {
                         if let Some(app) = self.background_apps.iter_mut().find(|app| &app.package == package) {
                             match change {
@@ -599,6 +609,8 @@ impl Nator {
         }
         self.overlay = None;
         self.diagnostic = None;
+        self.confirm_raw = false;
+        self.confirm_max_trim = false;
         self.memory_watch = None;
         self.memory_state.clear();
         self.background_apps.clear();
@@ -781,6 +793,21 @@ impl Nator {
 
     fn turbo(&mut self, ui: &mut egui::Ui) {
         card(ui, "Seu jogo", |ui| self.game_picker(ui));
+        spotlight(ui, "Desempenho bruto", |ui| {
+            ui.label(RichText::new("Resolução interna de 50% e sem limite extra de FPS. O perfil reinicia o jogo e libera processos em cache antes de abrir.").color(MUTED));
+            if self.confirm_raw {
+                ui.label("O jogo será fechado. Salve seu progresso antes de continuar.");
+                if button(ui, "Aplicar e reabrir jogo", self.task.is_none(), true).clicked() {
+                    self.confirm_raw = false;
+                    self.submit(ui.ctx(), Action::RawPerformance(self.game.clone()));
+                }
+                if button(ui, "Cancelar", true, false).clicked() {
+                    self.confirm_raw = false;
+                }
+            } else if button(ui, "Preparar desempenho bruto", self.task.is_none(), true).clicked() {
+                self.confirm_raw = true;
+            }
+        });
         card(ui, "Prioridade do jogo", |ui| {
             ui.label(
                 RichText::new(
@@ -821,7 +848,7 @@ impl Nator {
                 ui,
                 &mut self.fps,
                 &[
-                    ("Padrão", FrameLimit::Default),
+                    ("Do jogo", FrameLimit::Default),
                     ("30", FrameLimit::F30),
                     ("45", FrameLimit::F45),
                     ("60", FrameLimit::F60),
@@ -849,6 +876,7 @@ impl Nator {
                 let percent = match preset {
                     ScreenSize::Percent85 => "85%",
                     ScreenSize::Percent75 => "75%",
+                    ScreenSize::Percent60 => "60%",
                     ScreenSize::Restore => unreachable!(),
                 };
                 ui.label(format!("Aplicar {percent} da resolução física da tela?"));
@@ -865,6 +893,9 @@ impl Nator {
                 }
                 if button(ui, "Resolução da tela · 75%", self.task.is_none(), false).clicked() {
                     self.screen_confirmation = Some(ScreenSize::Percent75);
+                }
+                if button(ui, "Resolução da tela · 60%", self.task.is_none(), false).clicked() {
+                    self.screen_confirmation = Some(ScreenSize::Percent60);
                 }
                 self.action(
                     ui,
@@ -904,28 +935,45 @@ impl Nator {
         });
     }
 
+    fn start_memory_watch(&mut self, ctx: &egui::Context, maximum: bool) {
+        if let Some(connection) = self.connection.clone() {
+            self.memory_state = "Verificando jogo e RAM…".into();
+            self.memory_watch = Some(MemoryWatch::start(
+                self.app.clone(),
+                connection,
+                self.game.clone(),
+                maximum,
+                ctx.clone(),
+            ));
+        }
+    }
+
     fn memory_tools(&mut self, ui: &mut egui::Ui) {
         card(ui, "Memória durante o jogo", |ui| {
-            ui.label(RichText::new("A cada 90 s, verifica a RAM. Libera processos em cache se houver pressão de memória e o jogo selecionado estiver em primeiro plano.").color(MUTED));
+            ui.label(RichText::new("O modo sob pressão verifica a RAM a cada 90 s. A limpeza máxima roda a cada 30 s enquanto o jogo estiver em primeiro plano.").color(MUTED));
             if !self.memory_state.is_empty() {
                 ui.label(RichText::new(&self.memory_state).color(CYAN));
             }
-            let label = if self.memory_watch.is_some() {
-                "Parar limpeza automática"
-            } else {
-                "Ativar limpeza automática"
-            };
-            if button(ui, label, true, self.memory_watch.is_none()).clicked() {
-                if self.memory_watch.take().is_some() {
+            if self.memory_watch.is_some() {
+                if button(ui, "Parar limpeza automática", true, false).clicked() {
+                    self.memory_watch = None;
                     self.memory_state = "Limpeza automática desligada.".into();
-                } else if let Some(connection) = self.connection.clone() {
-                    self.memory_state = "Verificando RAM…".into();
-                    self.memory_watch = Some(MemoryWatch::start(
-                        self.app.clone(),
-                        connection,
-                        self.game.clone(),
-                        ui.ctx().clone(),
-                    ));
+                }
+            } else if self.confirm_max_trim {
+                ui.label("A cada 30 s enquanto o jogo estiver na frente, o Android poderá encerrar todos os processos em cache que considerar elegíveis. Os apps podem ter que recarregar.");
+                if button(ui, "Ativar limpeza sem limite de RAM", true, true).clicked() {
+                    self.confirm_max_trim = false;
+                    self.start_memory_watch(ui.ctx(), true);
+                }
+                if button(ui, "Cancelar", true, false).clicked() {
+                    self.confirm_max_trim = false;
+                }
+            } else {
+                if button(ui, "Ativar limpeza sob pressão", true, false).clicked() {
+                    self.start_memory_watch(ui.ctx(), false);
+                }
+                if button(ui, "Limpeza máxima · sem limite de RAM", true, true).clicked() {
+                    self.confirm_max_trim = true;
                 }
             }
             if self.confirm_trim {

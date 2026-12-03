@@ -20,14 +20,21 @@ impl MemoryWatch {
         app: AndroidApp,
         connection: Connection,
         game: String,
+        maximum: bool,
         ctx: egui::Context,
     ) -> Self {
         let (updates, results) = mpsc::channel();
         let stopped = Arc::new(AtomicBool::new(false));
         let cancelled = stopped.clone();
         let worker = thread::spawn(move || {
+            let action = if maximum {
+                Action::AutoTrimMax(game)
+            } else {
+                Action::AutoTrim(game)
+            };
+            let interval = Duration::from_secs(if maximum { 30 } else { 90 });
             while !cancelled.load(Ordering::Acquire) {
-                let result = connection.request(&app, Action::AutoTrim(game.clone()));
+                let result = connection.request(&app, action.clone());
                 let failed = result.is_err();
                 if cancelled.load(Ordering::Acquire) || updates.send(result).is_err() {
                     break;
@@ -36,7 +43,7 @@ impl MemoryWatch {
                 if failed {
                     break;
                 }
-                thread::park_timeout(Duration::from_secs(90));
+                thread::park_timeout(interval);
             }
         });
         Self {

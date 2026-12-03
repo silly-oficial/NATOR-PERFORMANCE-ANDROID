@@ -28,11 +28,11 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
                     (Some(saved), dimensions(saved))
                 }
             }
-            ScreenSize::Percent85 | ScreenSize::Percent75 => {
-                let percent = if preset == ScreenSize::Percent85 {
-                    85
-                } else {
-                    75
+            ScreenSize::Percent85 | ScreenSize::Percent75 | ScreenSize::Percent60 => {
+                let percent = match preset {
+                    ScreenSize::Percent85 => 85,
+                    ScreenSize::Percent75 => 75,
+                    _ => 60,
                 };
                 let sizes = scaled_size(physical, percent);
                 if sizes.0.min(sizes.1) < 320 {
@@ -222,6 +222,28 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
         .into())
     }
 
+    pub(super) fn trim_maximum(&self, game: &str) -> ResultText {
+        if !resumed_packages(&self.shell(&["dumpsys", "-t", "3", "activity", "activities"])?)
+            .contains(&game)
+        {
+            return Ok("Limpeza máxima · aguardando o jogo em primeiro plano.".into());
+        }
+        let available = || {
+            self.shell(&["cat", "/proc/meminfo"])
+                .ok()
+                .and_then(|raw| memory_kib(&raw))
+                .map(|(_, free)| free / 1024)
+        };
+        let before = available();
+        self.shell(&["am", "kill-all"])?;
+        match (before, available()) {
+            (Some(before), Some(after)) => Ok(format!(
+                "RAM disponível: {before} → {after} MiB. Processos em cache limpos."
+            )),
+            _ => Ok("Processos em cache limpos pelo Android.".into()),
+        }
+    }
+
     pub(super) fn trim_under_pressure(&self, game: &str) -> ResultText {
         let raw = self.shell(&["cat", "/proc/meminfo"])?;
         let (total, available) =
@@ -385,6 +407,29 @@ mod tests {
         assert!(device
             .change_background("com.game", "com.other", BackgroundChange::Stop)
             .is_ok());
+    }
+
+    #[test]
+    fn maximum_trim_ignores_the_threshold_but_protects_the_foreground() {
+        for foreground in [false, true] {
+            let cleaned = RefCell::new(false);
+            let device = Device::new(PathBuf::new(), |args: &[&str]| match args {
+                ["cat", "/proc/meminfo"] => {
+                    Ok("MemTotal: 200000 kB\nMemAvailable: 180000 kB".into())
+                }
+                ["dumpsys", ..] => Ok(format!(
+                    "topResumedActivity=ActivityRecord{{abc u0 {}/.Main t17}}",
+                    if foreground { "com.game" } else { "com.other" }
+                )),
+                ["am", "kill-all"] => {
+                    cleaned.replace(true);
+                    Ok(String::new())
+                }
+                _ => Err("Comando inesperado".into()),
+            });
+            assert!(device.trim_maximum("com.game").is_ok());
+            assert_eq!(*cleaned.borrow(), foreground);
+        }
     }
 
     #[test]
