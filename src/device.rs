@@ -21,14 +21,51 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
     }
 
     fn launch(&self, game: &str) -> ResultText {
-        self.shell(&[
-            "monkey",
-            "-p",
-            game,
+        let resolved = self.shell(&[
+            "cmd",
+            "package",
+            "resolve-activity",
+            "--components",
+            "--user",
+            "current",
+            "-a",
+            "android.intent.action.MAIN",
             "-c",
             "android.intent.category.LAUNCHER",
+            "-p",
+            game,
+        ])?;
+        let component = launcher_component(&resolved, game)
+            .ok_or("Não foi possível encontrar a tela inicial do jogo.")?;
+        let result = self.shell(&[
+            "am",
+            "start",
+            "-W",
+            "--user",
+            "current",
+            "--display",
+            "0",
+            "--windowingMode",
             "1",
-        ])
+            "-a",
+            "android.intent.action.MAIN",
+            "-c",
+            "android.intent.category.LAUNCHER",
+            "-n",
+            component,
+        ])?;
+        if result
+            .lines()
+            .any(|line| line.trim().starts_with("Status:") && line.trim() != "Status: ok")
+        {
+            return Err("O Android não confirmou a abertura do jogo.".into());
+        }
+        Ok("Abertura solicitada em tela cheia.".into())
+    }
+
+    fn restart(&self, game: &str) -> ResultText {
+        self.shell(&["am", "force-stop", "--user", "current", game])?;
+        self.launch(game)
     }
 
     fn setting(&self, key: &str, value: &str, enable: bool) -> ResultText {
@@ -75,49 +112,37 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
             Scale::Lowest => "0.5",
         };
         let fps = match limit {
-            FrameLimit::Default => "disable",
-            FrameLimit::F30 => "30",
-            FrameLimit::F45 => "45",
-            FrameLimit::F60 => "60",
-            FrameLimit::F90 => "90",
-            FrameLimit::F120 => "120",
+            FrameLimit::Default => None,
+            FrameLimit::F30 => Some("30"),
+            FrameLimit::F45 => Some("45"),
+            FrameLimit::F60 => Some("60"),
+            FrameLimit::F90 => Some("90"),
+            FrameLimit::F120 => Some("120"),
         };
-        let set = |fps: &str| {
-            self.shell(&[
-                "cmd",
-                "game",
-                "set",
-                "--downscale",
-                scale,
-                "--fps",
-                fps,
-                game,
-            ])
-        };
-        match set(fps) {
-            Err(error)
-                if limit == FrameLimit::Default
-                    && error.to_ascii_lowercase().contains("invalid frame rate") =>
-            {
-                // Android 15 changed this option to accept integers only.
-                set("0")?;
-            }
-            result => {
-                result?;
-            }
+        let mut args = vec!["cmd", "game", "set", "--downscale", scale];
+        // Omitting --fps clears the extra cap without tripping Android 14's
+        // integer conversion of the literal "disable" or Android 15's parser.
+        if let Some(fps) = fps {
+            args.extend(["--fps", fps]);
         }
+        args.push(game);
+        self.shell(&args)?;
         self.shell(&["cmd", "game", "mode", "custom", game])?;
-        self.shell(&["cmd", "game", "list-configs", game])
+        let configs = self.shell(&["cmd", "game", "list-configs", game])?;
+        let mode = self.shell(&["cmd", "game", "list-modes", game])?;
+        if !profile_confirmed(
+            &mode,
+            &configs,
+            scale.parse().ok(),
+            fps.and_then(|value| value.parse().ok()),
+        ) {
+            return Err("O Android não confirmou a nitidez e o limite escolhidos para este jogo. Em celulares que ignoram esse ajuste, use Turbo → Tela para reduzir a resolução.".into());
+        }
+        Ok("Nitidez e limite confirmados pelo Android. Reabra o jogo para aplicar.".into())
     }
 
     fn raw_performance(&self, game: &str) -> ResultText {
-        let configs = self
-            .graphics(game, Scale::Lowest, FrameLimit::Default)
-            .map_err(|error| format!("Falha no Game Mode: {error}"))?;
-        let mode = self.shell(&["cmd", "game", "list-modes", game])?;
-        if !raw_profile_confirmed(&mode, &configs) {
-            return Err("Android não confirmou o modo personalizado com escala de 50% e sem limite extra de FPS. O jogo não foi reiniciado.".into());
-        }
+        self.graphics(game, Scale::Lowest, FrameLimit::Default)?;
         self.shell(&["am", "force-stop", "--user", "current", game])?;
         let cleaned = self.shell(&["am", "kill-all"]).is_ok();
         self.launch(game)?;
@@ -154,6 +179,8 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
             | Action::Restart(p)
             | Action::Mode(p, _)
             | Action::Custom(p, _, _)
+            | Action::ApplyGraphics(p, _, _)
+            | Action::CloseBackground(p)
             | Action::RawPerformance(p)
             | Action::EsDriver(p, _)
             | Action::ApplyDriver(p, _)
@@ -174,6 +201,7 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
             return Err("Pacote Android inválido.".into());
         }
         match action {
+            Action::CloseBackground(game) => self.close_background(&game),
             Action::AutoTrim(game) => self.trim_under_pressure(&game),
             Action::AutoTrimMax(game) => self.trim_maximum(&game),
             Action::RawPerformance(game) => self.raw_performance(&game),
@@ -223,10 +251,7 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
                 Ok(games.into_iter().collect::<Vec<_>>().join("\n"))
             }
             Action::Launch(game) => self.launch(&game),
-            Action::Restart(game) => {
-                self.shell(&["am", "force-stop", &game])?;
-                self.launch(&game)
-            }
+            Action::Restart(game) => self.restart(&game),
             Action::Mode(game, mode) => {
                 let name = match mode {
                     Mode::Standard => "standard",
@@ -237,6 +262,11 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
                 self.shell(&["cmd", "game", "list-modes", &game])
             }
             Action::Custom(game, scale, fps) => self.graphics(&game, scale, fps),
+            Action::ApplyGraphics(game, scale, fps) => {
+                self.graphics(&game, scale, fps)?;
+                self.restart(&game)?;
+                Ok("Nitidez confirmada pelo Android e jogo reaberto em tela cheia.".into())
+            }
             Action::Reset(game) => {
                 self.shell(&["cmd", "game", "reset", &game])?;
                 self.shell(&["cmd", "game", "mode", "standard", &game])?;
@@ -261,9 +291,7 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
                 self.setting("peak_refresh_rate", "120.0", active)
             }
             Action::Animations(active) => self.animations(active),
-            Action::TrimBackground => self
-                .shell(&["am", "kill-all"])
-                .map(|_| "Solicitação de limpeza de processos em cache enviada.".into()),
+            Action::TrimBackground => self.trim_cache(),
             Action::Temperature => self.shell(&["dumpsys", "battery"]).map(|raw| {
                 raw.lines()
                     .find_map(|line| {
@@ -360,29 +388,57 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
     }
 }
 
-fn raw_profile_confirmed(mode: &str, configs: &str) -> bool {
+fn launcher_component<'a>(output: &'a str, game: &str) -> Option<&'a str> {
+    output.lines().map(str::trim).find(|line| {
+        line.split_once('/').is_some_and(|(package, activity)| {
+            package == game
+                && !activity.is_empty()
+                && activity
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._$".contains(&byte))
+        })
+    })
+}
+
+fn profile_confirmed(mode: &str, configs: &str, scale: Option<f32>, fps: Option<u32>) -> bool {
     let current = mode.to_ascii_lowercase();
     let is_custom = current
         .split_once("current mode:")
         .is_some_and(|(_, value)| {
-            let value = value.split(',').next().unwrap_or_default().trim();
-            matches!(value, "custom" | "4")
+            matches!(
+                value.split(',').next().unwrap_or_default().trim(),
+                "custom" | "4"
+            )
         });
     is_custom
         && configs.to_ascii_lowercase().split(']').any(|entry| {
-            let fields = entry.split(',').filter_map(|field| field.split_once(':'));
             let mut custom = false;
-            let mut scale = false;
-            let mut uncapped = false;
-            for (name, value) in fields {
+            let mut correct_scale = false;
+            let mut correct_fps = false;
+            for (name, value) in entry.split(',').filter_map(|field| field.split_once(':')) {
+                let value = value.trim();
                 match name.rsplit('[').next().unwrap_or_default().trim() {
-                    "game mode" => custom = matches!(value.trim(), "4" | "custom"),
-                    "scaling" => scale = value.trim().parse::<f32>() == Ok(0.5),
-                    "fps" => uncapped = matches!(value.trim(), "disable" | "0" | ""),
+                    "game mode" => custom = matches!(value, "4" | "custom"),
+                    "scaling" => {
+                        correct_scale = if let Some(scale) = scale {
+                            value
+                                .parse::<f32>()
+                                .is_ok_and(|value| (value - scale).abs() < 0.001)
+                        } else {
+                            matches!(value, "disable" | "-1" | "-1.0" | "1" | "1.0")
+                        };
+                    }
+                    "fps" => {
+                        correct_fps = if let Some(fps) = fps {
+                            value.parse::<u32>() == Ok(fps)
+                        } else {
+                            matches!(value, "disable" | "0" | "")
+                        };
+                    }
                     _ => {}
                 }
             }
-            custom && scale && uncapped
+            custom && correct_scale && correct_fps
         })
 }
 
@@ -484,37 +540,58 @@ mod tests {
     fn raw_profile_checks_the_active_mode_and_its_own_fps_and_scale() {
         let active = "com.game current mode: CUSTOM, available game modes: [STANDARD,CUSTOM]";
         let valid = "com.game interventions: [Name:com.game Modes: {2=[Game Mode:2,Scaling:0.8,Use Angle:false,Fps:60], 4=[Game Mode:4,Scaling:0.5,Use Angle:false,Fps:disable,Loading Boost Duration:-1]}]";
-        assert!(raw_profile_confirmed(active, valid));
-        assert!(!raw_profile_confirmed(
+        assert!(profile_confirmed(active, valid, Some(0.5), None));
+        assert!(!profile_confirmed(
             &active.replace("mode: CUSTOM", "mode: PERFORMANCE"),
-            valid
+            valid,
+            Some(0.5),
+            None
         ));
-        assert!(!raw_profile_confirmed(
+        assert!(!profile_confirmed(
             active,
-            &valid.replace("Fps:disable", "Fps:60")
+            &valid.replace("Fps:disable", "Fps:60"),
+            Some(0.5),
+            None
         ));
-        assert!(!raw_profile_confirmed(
+        assert!(!profile_confirmed(
             active,
-            &valid.replace("Scaling:0.5", "Scaling:0.7")
+            &valid.replace("Scaling:0.5", "Scaling:0.7"),
+            Some(0.5),
+            None
         ));
     }
 
     #[test]
-    fn no_extra_limit_supports_the_android_15_integer_syntax() {
+    fn no_extra_limit_omits_fps_option_for_both_android_versions() {
         let device = Device::new(PathBuf::new(), |args: &[&str]| match args {
-            ["cmd", "game", "set", "--downscale", "0.5", "--fps", "disable", "com.game"] => {
-                Err("Invalid frame rate: 'disable'".into())
-            }
-            ["cmd", "game", "set", "--downscale", "0.5", "--fps", "0", "com.game"]
+            ["cmd", "game", "set", "--downscale", "0.5", "com.game"]
             | ["cmd", "game", "mode", "custom", "com.game"] => Ok(String::new()),
-            ["cmd", "game", "list-configs", "com.game"] => Ok("Android accepted 0".into()),
+            ["cmd", "game", "list-configs", "com.game"] => {
+                Ok("[Game Mode:4,Scaling:0.5,Fps:0]".into())
+            }
+            ["cmd", "game", "list-modes", "com.game"] => {
+                Ok("current mode: CUSTOM, available game modes: [CUSTOM]".into())
+            }
             _ => panic!("Unexpected command: {args:?}"),
         });
+        assert!(device
+            .graphics("com.game", Scale::Lowest, FrameLimit::Default)
+            .is_ok());
+    }
+
+    #[test]
+    fn resolves_only_the_selected_games_launcher() {
         assert_eq!(
-            device
-                .graphics("com.game", Scale::Lowest, FrameLimit::Default)
-                .as_deref(),
-            Ok("Android accepted 0")
+            launcher_component(
+                "other.game/.Main
+com.game/.GameActivity",
+                "com.game"
+            ),
+            Some("com.game/.GameActivity")
+        );
+        assert_eq!(
+            launcher_component("com.game/.Activity;wrong", "com.game"),
+            None
         );
     }
 
@@ -532,6 +609,9 @@ mod tests {
                         "com.game current mode: {}, available game modes: [STANDARD,CUSTOM]",
                         if verified { "CUSTOM" } else { "STANDARD" },
                     )),
+                    ["cmd", "package", "resolve-activity", ..] => {
+                        Ok("com.game/.GameActivity".into())
+                    }
                     _ => Ok(String::new()),
                 }
             });
@@ -542,14 +622,11 @@ mod tests {
                 verified
             );
             let commands = commands.into_inner();
-            assert_eq!(
-                commands[0],
-                "cmd game set --downscale 0.5 --fps disable com.game"
-            );
+            assert_eq!(commands[0], "cmd game set --downscale 0.5 com.game");
             if verified {
                 assert_eq!(commands[4], "am force-stop --user current com.game");
                 assert_eq!(commands[5], "am kill-all");
-                assert!(commands[6].starts_with("monkey -p com.game"));
+                assert!(commands[7].contains("--display 0 --windowingMode 1"));
             } else {
                 assert_eq!(commands.len(), 4);
             }

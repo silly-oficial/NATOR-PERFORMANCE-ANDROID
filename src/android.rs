@@ -199,6 +199,7 @@ struct Nator {
     task: Option<Receiver<TaskResult>>,
     overlay: Option<overlay::Overlay>,
     confirm_trim: bool,
+    confirm_close_background: bool,
     confirm_raw: bool,
     confirm_max_trim: bool,
     memory_watch: Option<MemoryWatch>,
@@ -288,6 +289,7 @@ impl Nator {
             task: None,
             overlay: None,
             confirm_trim: false,
+            confirm_close_background: false,
             confirm_raw: false,
             confirm_max_trim: false,
             memory_watch: None,
@@ -342,6 +344,7 @@ impl Nator {
         self.overlay = None;
         self.tab = Tab::Home;
         self.confirm_trim = false;
+        self.confirm_close_background = false;
         self.confirm_raw = false;
         self.confirm_max_trim = false;
         self.picking_game = false;
@@ -406,6 +409,9 @@ impl Nator {
                     self.report = format!("{} aplicativos disponíveis.", self.games.len());
                 }
                 Ok(result) => {
+                    if matches!(action, Action::DisplaySize(_) | Action::DisplayDensity(_)) {
+                        self.density = None;
+                    }
                     if matches!(action, Action::RawPerformance(_)) {
                         self.scale = Scale::Lowest;
                         self.fps = FrameLimit::Default;
@@ -1003,13 +1009,28 @@ impl Nator {
                 ],
                 3,
             );
-            if button(ui, "Aplicar perfil", self.task.is_none(), true).clicked() {
+            ui.label(
+                RichText::new("Salve o progresso antes de aplicar. O jogo será reaberto.")
+                    .color(MUTED),
+            );
+            if button(
+                ui,
+                "Aplicar e reabrir em tela cheia",
+                self.task.is_none(),
+                true,
+            )
+            .clicked()
+            {
                 self.submit(
                     ui.ctx(),
-                    Action::Custom(self.game.clone(), self.scale, self.fps),
+                    Action::ApplyGraphics(self.game.clone(), self.scale, self.fps),
                 );
             }
-            self.action(ui, "Reabrir jogo", Action::Restart(self.game.clone()));
+            self.action(
+                ui,
+                "Reabrir em tela cheia",
+                Action::Restart(self.game.clone()),
+            );
             self.action(ui, "Restaurar jogo", Action::Reset(self.game.clone()));
         });
     }
@@ -1120,11 +1141,22 @@ impl Nator {
                 let value = self
                     .density
                     .get_or_insert_with(|| android_info::screen_density(&self.app).unwrap_or(320));
-                ui.add(
-                    egui::Slider::new(value, 72..=960)
-                        .clamping(egui::SliderClamping::Always)
-                        .suffix(" DPI"),
+                ui.label(crate::ui::heading(&format!("Escolhido: {value} DPI"), 16.0));
+                let mut step = 0;
+                crate::ui::options(
+                    ui,
+                    &mut step,
+                    &[
+                        ("−50", -50i32),
+                        ("−10", -10),
+                        ("−1", -1),
+                        ("+1", 1),
+                        ("+10", 10),
+                        ("+50", 50),
+                    ],
+                    3,
                 );
+                *value = value.saturating_add_signed(step).clamp(72, 960);
                 let value = *value;
                 self.action(
                     ui,
@@ -1233,6 +1265,25 @@ impl Nator {
     fn background_tools(&mut self, ui: &mut egui::Ui) {
         card(ui, "Apps em segundo plano", |ui| {
             ui.label(RichText::new("Encerre um app de cada vez ou suspenda sua abertura até reativá-lo. A suspensão pode interromper notificações.").color(MUTED));
+            if self.confirm_close_background {
+                ui.label("O Android encerrará apps abertos em segundo plano, incluindo serviços de apps elegíveis. O jogo, apps visíveis e apps essenciais ficam protegidos.");
+                if button(ui, "Confirmar encerramento", self.task.is_none(), true).clicked() {
+                    self.confirm_close_background = false;
+                    self.submit(ui.ctx(), Action::CloseBackground(self.game.clone()));
+                }
+                if button(ui, "Cancelar", true, false).clicked() {
+                    self.confirm_close_background = false;
+                }
+            } else if button(
+                ui,
+                "Fechar apps em segundo plano",
+                self.task.is_none(),
+                true,
+            )
+            .clicked()
+            {
+                self.confirm_close_background = true;
+            }
             self.action(
                 ui,
                 "Atualizar lista de apps",

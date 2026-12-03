@@ -51,6 +51,13 @@ O APK de debug usa uma chave de desenvolvimento. Para atualizar uma instalação
 
 **Mais → Sistema → Ajustes rápidos** permite desligar o desfoque de janelas e pausar avisos flutuantes com um toque. Cada ajuste salva o valor anterior para restauração. Algumas versões do Android podem ignorar um ajuste de aparência.
 
+
+### Verificar os ajustes
+
+- Em **Turbo → Jogo**, **Aplicar e reabrir em tela cheia** confere se o Android aceitou a nitidez e o limite escolhidos antes de reiniciar. Em fabricantes que ignoram o ajuste por jogo, use **Turbo → Tela**. O NATOR pede tela cheia na tela principal do aparelho ao abrir ou reiniciar.
+- Em **Turbo → Tela → Ajustar tamanho manualmente**, os botões +/− alteram apenas o valor escolhido. **Aplicar tamanho manual** grava o DPI exato após sua confirmação.
+- Em **Mais → Memória**, a limpeza informa a RAM disponível antes e depois, quando o Android fornece a leitura. Em **Mais → Apps**, o encerramento em lote verifica os apps elegíveis que estavam rodando e conta quantos deixaram de rodar. Apps do sistema, o jogo selecionado e os apps visíveis ou protegidos ficam fora do lote.
+
 Perfis e intervenções dependem da versão do Android, da ROM e de como o jogo implementa o Game Mode. Alterações via ADB não eliminam pausas causadas por geração de chunks, shaders, I/O, rede ou temperatura. O overlay deixa de funcionar se o Android encerrar o processo.
 
 - [Android Game Mode](https://developer.android.com/games/optimize/adpf/gamemode/about)

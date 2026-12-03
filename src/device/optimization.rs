@@ -28,7 +28,16 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
             if size != before.size {
                 write("size", size.map_or_else(|| "reset".into(), dimensions))?;
             }
-            if density != before.density {
+            let current_density = if size == before.size {
+                before.density
+            } else {
+                display_override(
+                    &self.shell(&["wm", "density"])?,
+                    "Override density:",
+                    parse_density,
+                )?
+            };
+            if density != current_density {
                 write(
                     "density",
                     density.map_or_else(|| "reset".into(), |value| value.to_string()),
@@ -47,7 +56,7 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
                     before.size.map_or_else(|| "reset".into(), dimensions),
                 );
             }
-            if density != before.density {
+            if size != before.size || density != before.density {
                 let _ = write(
                     "density",
                     before
@@ -311,26 +320,86 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
         .into())
     }
 
+    fn available_memory(&self) -> Option<u64> {
+        self.shell(&["cat", "/proc/meminfo"])
+            .ok()
+            .and_then(|raw| memory_kib(&raw))
+            .map(|(_, free)| free / 1024)
+    }
+
+    pub(super) fn trim_cache(&self) -> ResultText {
+        let before = self.available_memory();
+        self.shell(&["am", "kill-all"])?;
+        Ok(memory_after_cleanup(before, || self.available_memory()))
+    }
+
+    fn running_apps(&self, user: &str) -> Result<std::collections::BTreeSet<String>, String> {
+        let raw = self.shell(&["ps", "-A", "-o", "UID,NAME"])?;
+        running_packages(&raw, user).ok_or("O Android não informou a lista de processos.".into())
+    }
+
+    pub(super) fn close_background(&self, game: &str) -> ResultText {
+        let user = self.active_user()?;
+        let mut protected = self.protected_apps(&user, game)?;
+        protected.extend(self.foreground_apps()?);
+        let running = self.running_apps(&user)?;
+        let candidates: Vec<_> = self
+            .installed_third_party(&user)?
+            .into_iter()
+            .filter(|package| running.contains(package) && !protected.contains(package))
+            .collect();
+        if candidates.is_empty() {
+            return Ok("Nenhum app elegível estava rodando em segundo plano.".into());
+        }
+        let before = self.available_memory();
+        let mut attempted = Vec::new();
+        let mut failed = 0;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+        for package in &candidates {
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            // A user may bring a different app to the front during the operation.
+            let Ok(foreground) = self.foreground_apps() else {
+                break;
+            };
+            if foreground.contains(package) {
+                continue;
+            }
+            match self.shell(&["am", "force-stop", "--user", &user, package]) {
+                Ok(_) => attempted.push(package),
+                Err(_) => failed += 1,
+            }
+        }
+        let memory = memory_after_cleanup(before, || self.available_memory());
+        let remaining = self.running_apps(&user)?;
+        let closed = attempted
+            .iter()
+            .filter(|package| !remaining.contains(**package))
+            .count();
+        let pending = candidates.len() - closed - failed;
+        Ok(format!(
+            "{closed}/{} apps fechados · {failed} recusados · {pending} ainda abertos. {memory}",
+            candidates.len()
+        ))
+    }
+
+    fn foreground_apps(&self) -> Result<Vec<String>, String> {
+        let activities = self.shell(&["dumpsys", "-t", "3", "activity", "activities"])?;
+        let packages = resumed_packages(&activities);
+        if packages.is_empty() {
+            return Err("Não foi possível identificar os apps em primeiro plano.".into());
+        }
+        Ok(packages.into_iter().map(str::to_owned).collect())
+    }
+
     pub(super) fn trim_maximum(&self, game: &str) -> ResultText {
         if !resumed_packages(&self.shell(&["dumpsys", "-t", "3", "activity", "activities"])?)
             .contains(&game)
         {
             return Ok("Limpeza máxima · aguardando o jogo em primeiro plano.".into());
         }
-        let available = || {
-            self.shell(&["cat", "/proc/meminfo"])
-                .ok()
-                .and_then(|raw| memory_kib(&raw))
-                .map(|(_, free)| free / 1024)
-        };
-        let before = available();
-        self.shell(&["am", "kill-all"])?;
-        match (before, available()) {
-            (Some(before), Some(after)) => Ok(format!(
-                "RAM disponível: {before} → {after} MiB. Processos em cache limpos."
-            )),
-            _ => Ok("Processos em cache limpos pelo Android.".into()),
-        }
+        self.trim_cache()
     }
 
     pub(super) fn trim_under_pressure(&self, game: &str) -> ResultText {
@@ -344,10 +413,7 @@ impl<F: Fn(&[&str]) -> ResultText> Device<F> {
         if resumed_packages(&self.shell(&["dumpsys", "-t", "3", "activity", "activities"])?)
             .contains(&game)
         {
-            self.shell(&["am", "kill-all"])?;
-            Ok(format!(
-                "{mib} MiB disponíveis · limpeza de cache solicitada."
-            ))
+            self.trim_cache()
         } else {
             Ok(format!(
                 "{mib} MiB disponíveis · aguardando o jogo em primeiro plano."
@@ -455,6 +521,53 @@ fn suspension_state(raw: &str, user: &str) -> Option<bool> {
             .split_whitespace()
             .find_map(|field| field.strip_prefix("suspended=")?.parse().ok())
     })
+}
+
+fn memory_after_cleanup(before: Option<u64>, read: impl FnOnce() -> Option<u64>) -> String {
+    // ActivityManager schedules process deaths. Reading immediately can show
+    // the old value before the kernel has reclaimed any pages.
+    if before.is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    match (before, read()) {
+        (Some(before), Some(after)) if after > before => {
+            format!(
+                "RAM disponível: {before} → {after} MiB (+{}).",
+                after - before
+            )
+        }
+        (Some(before), Some(after)) => {
+            format!("RAM disponível: {before} → {after} MiB, sem ganho medido.")
+        }
+        _ => "Android aceitou o pedido. Leitura de RAM indisponível.".into(),
+    }
+}
+
+fn running_packages(raw: &str, user: &str) -> Option<std::collections::BTreeSet<String>> {
+    let user_id: u32 = user.parse().ok()?;
+    let named_prefix = format!("u{user_id}_a");
+    let mut lines = raw.lines();
+    let header = lines.next()?.split_whitespace().collect::<Vec<_>>();
+    if header.as_slice() != ["UID", "NAME"] && header.as_slice() != ["UID", "CMD"] {
+        return None;
+    }
+    Some(
+        lines
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                let uid = fields.next()?;
+                let name = fields.next()?;
+                let is_user_app = uid
+                    .strip_prefix(&named_prefix)
+                    .is_some_and(|id| id.parse::<u32>().is_ok())
+                    || uid.parse::<u32>().is_ok_and(|uid| {
+                        uid / 100_000 == user_id && (10_000..20_000).contains(&(uid % 100_000))
+                    });
+                let package = name.split(':').next()?;
+                (is_user_app && valid_package(package)).then(|| package.to_owned())
+            })
+            .collect(),
+    )
 }
 
 fn memory_kib(raw: &str) -> Option<(u64, u64)> {
@@ -566,6 +679,48 @@ mod tests {
         assert!(size.borrow().is_none());
         device.screen_size(ScreenSize::Restore).unwrap();
         fs::remove_dir(path).unwrap();
+    }
+
+    #[test]
+    fn process_list_excludes_system_and_other_users_and_includes_secondary_processes() {
+        let raw = "UID NAME\n10001 com.game\nu0_a72 com.chat:service\n1010001 com.work\nu10_a72 com.work:remote\nsystem com.system\n2000 com.shell";
+        let matches = running_packages(raw, "0").unwrap();
+        assert_eq!(
+            matches.into_iter().collect::<Vec<_>>(),
+            ["com.chat", "com.game"]
+        );
+        assert!(running_packages("Permission denied", "0").is_none());
+    }
+
+    #[test]
+    fn bulk_close_reports_apps_that_are_still_running_and_leaves_the_game_alive() {
+        let stops = RefCell::new(Vec::new());
+        let device = Device::new(PathBuf::new(), |args: &[&str]| match args {
+            ["am", "get-current-user"] => Ok("0".into()),
+            ["cmd", "package", "list", ..] => {
+                Ok("package:com.game\npackage:com.chat\npackage:com.music".into())
+            }
+            ["cmd", "package", "query-activities", ..] => Ok("com.launcher/.Home".into()),
+            ["settings", ..] => Ok("com.keyboard/.Keyboard".into()),
+            ["dumpsys", ..] => {
+                Ok("topResumedActivity=ActivityRecord{abc u0 com.game/.Main t17}".into())
+            }
+            ["ps", ..] => Ok(if stops.borrow().is_empty() {
+                "UID NAME\n10001 com.game\n10002 com.chat:service\n10003 com.music"
+            } else {
+                "UID NAME\n10001 com.game\n10003 com.music"
+            }
+            .into()),
+            ["am", "force-stop", "--user", "0", package @ ("com.chat" | "com.music")] => {
+                stops.borrow_mut().push((*package).to_owned());
+                Ok(String::new())
+            }
+            ["cat", "/proc/meminfo"] => Err("Leitura indisponível".into()),
+            _ => panic!("Unexpected command: {args:?}"),
+        });
+        let result = device.close_background("com.game").unwrap();
+        assert!(result.starts_with("1/2 apps fechados"));
+        assert_eq!(stops.into_inner(), ["com.chat", "com.music"]);
     }
 
     #[test]
